@@ -17,3 +17,5 @@ for (const route of routes.slice(9)) {
   await mkdir(`dist/${route}`, { recursive: true })
   await copyFile('dist/index.html', `dist/${route}/index.html`)
 }
+
+await copyFile('node_modules/pdfjs-dist/LICENSE', 'dist/PDFjs-LICENSE.txt')

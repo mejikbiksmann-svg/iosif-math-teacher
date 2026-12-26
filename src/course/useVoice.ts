@@ -8,7 +8,10 @@ type Recognition = {
   onerror:(event:{error:string})=>void
   onend:()=>void
 }
-type Constructor = new()=>Recognition
+type Constructor = {
+  new():Recognition
+  available?:(options:{langs:string[];processLocally:true})=>Promise<string>
+}
 type WebSpeech = Window & {SpeechRecognition?:Constructor; webkitSpeechRecognition?:Constructor}
 
 function spoken(value:string){
@@ -50,23 +53,38 @@ export function useVoice(step:Turn['step'],onIntent:(intent:Intent)=>string|void
     utterance.onerror=()=>{if(token===serial.current)setStatus('Озвучить не вышло. Текст остаётся на экране.')}
     synth.speak(utterance)
   }
-  function listen(){
+  async function capture(onPhrase?:(phrase:string)=>void){
     stop()
+    const token=serial.current
     const platform=window as WebSpeech
     const Engine=platform.SpeechRecognition??platform.webkitSpeechRecognition
     const fallback='Местное распознавание недоступно. Введи ответ или выбери цифры стилусом.'
     try {
       if(!Engine){setStatus(fallback);return}
+      // Some browsers expose speech recognition even with no input device.
+      // Never request media tracks or download language packs automatically.
+      setListening(true);setStatus('Проверяю местный микрофон…')
+      const devices=await navigator.mediaDevices?.enumerateDevices?.()
+      if(token!==serial.current)return
+      if(!devices?.some(device=>device.kind==='audioinput')){
+        stop();setStatus('Микрофон не найден или закрыт. Можно продолжить без него.');return
+      }
       const r=new Engine()
-      if(!('processLocally' in r)){setStatus(fallback);return}
+      if(!('processLocally' in r)){stop();setStatus(fallback);return}
       r.processLocally=true
-      if(!r.processLocally){setStatus(fallback);return}
+      if(!r.processLocally){stop();setStatus(fallback);return}
+      if(Engine.available){
+        const state=await Engine.available({langs:['ru-RU'],processLocally:true})
+        if(token!==serial.current)return
+        if(state!=='available'){stop();setStatus(fallback);return}
+      }
       r.lang='ru-RU'
       mic.current=r
       r.onresult=async e=>{
         if(mic.current!==r)return
         const text=e.results[0]?.[0]?.transcript??''
         stop()
+        if(onPhrase){onPhrase(text);return}
         const request=new AbortController()
         turn.current=request
         try{
@@ -86,9 +104,9 @@ export function useVoice(step:Turn['step'],onIntent:(intent:Intent)=>string|void
       }
       r.onend=()=>{if(mic.current===r){mic.current=null;setListening(false);setStatus('Можно повторить или написать ответ.')}}
       setListening(true);setStatus('Слушаю одну фразу…');r.start()
-    } catch {stop();setStatus(fallback)}
+    } catch {if(token===serial.current){stop();setStatus(fallback)}}
   }
-  return {say,stop,listen,listening,status,enabled,
+  return {say,stop,listen:()=>capture(),listenPhrase:capture,listening,status,enabled,
     enable:(line:string)=>{setEnabled(true);say(line,true)},
     mute:()=>{setEnabled(false);stop()}}
 }

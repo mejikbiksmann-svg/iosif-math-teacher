@@ -1,3 +1,6 @@
+import {TestTalk} from './TestTalk'
+import {speech} from './talk'
+import {PdfSheet} from './PdfSheet'
 import { useState } from 'react'
 import { Whiteboard } from '../components/Whiteboard'
 import { navigate } from '../navigation/router'
@@ -13,6 +16,8 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
   const [value,setValue]=useState('')
   const [rephrase,showParts]=useState(false)
   const [message,setMessage]=useState('')
+  const [talk,openTalk]=useState(false)
+  const [pdf,setPdf]=useState<{file:File;page:number;scope:string}>()
   const [paused,pause]=useState(false)
   const [warning,warn]=useState(false)
   const [bonus,challenge]=useState(false)
@@ -121,6 +126,8 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
       (worked?topic.explain+' '+topic.board.join('. ')+'. ':next===total-1?'Проверим понимание. ':'')+question.text)
   }
   const summary=session.done&&!bonus
+  const talkButton=<button onClick={()=>{openTalk(true);voice.say(speech('choose','choose',skill.n,!!pdf).line)}}>Разговор · тест</button>
+  const talkPanel=<TestTalk n={skill.n} external={!!pdf} voice={voice} onHint={()=>{update(false,true);setMessage('Попробуй теперь сам.')}} onBack={()=>{openTalk(false);voice.say(pdf?'Продолжим на листе.':q.text)}}/>
   const source=theory?'book':'workbook'
   return <div className="tutor">
     <button onClick={()=>navigate('/lessons')}>← Мои уроки</button>
@@ -136,18 +143,23 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
       {result.next&&<button className="primary" onClick={()=>navigate(url(result.next!))}>К следующему уроку</button>}
     </section>:<>
       <section className="card">
-        <SourceLink key={source} source={source} lesson={l}/>
-        {!started?<><p>Соломон Борисович · {total} {total===4?'шага':'шагов'} · в своём темпе</p>
+        <SourceLink key={source} source={source} lesson={l} onPick={started&&!paused&&!talk&&!pdf&&!bonus?input=>{voice.stop();setPdf(input)}:undefined}/>
+        {pdf?<>{talk?talkPanel:<>{talkButton}<button onClick={voice.stop}>Стоп</button></>}
+          <PdfSheet {...pdf} onSheet={()=>{openTalk(false);voice.say('Я перенёс задание на доску. Прочитай условие. Обведи важные слова и попробуй решить. Я не вижу, что написано на листе.')}}
+            onClose={()=>{openTalk(false);setPdf(undefined);voice.say(solved?'Этот шаг решён.':q.text)}}/>
+        </>:!started?<><p>Соломон Борисович · {total} {total===4?'шага':'шагов'} · в своём темпе</p>
           <button className="primary" onClick={()=>{persist(session);start(true);voice.enable(greeting+(solved?'Этот шаг уже решён. Продолжим?':prompt))}}>Начать с голосом</button>
           <button onClick={()=>{persist(session);start(true)}}>Читать без звука</button>
           <p>Речь и микрофон работают только при локальной поддержке русского языка. Звук не записывается приложением.</p>
         </>:<>
+          {talk?<><h2>{q.text}</h2>{talkPanel}</>:<>
           <div className="tools">
             <button type="button" onClick={voice.listening?voice.stop:voice.listen}>{voice.listening?'Остановить микрофон':paused||solved?'Голосовая команда':'Ответить голосом'}</button>
             <button onClick={()=>setPause(!paused)}>{paused?'Продолжить':'Пауза'}</button>
             <button onClick={voice.stop}>Стоп</button>
             {!paused&&<><button onClick={()=>voice.say(message||prompt,true)}>Повторить</button>
               <button onClick={()=>voice.enabled?voice.mute():voice.enable(prompt)}>{voice.enabled?'Без звука':'Включить голос'}</button></>}
+            {!paused&&!solved&&talkButton}
             {bonus&&!solved&&<button onClick={()=>{voice.stop();pause(false);challenge(false)}}>К итогу</button>}
           </div>
           <small>Нажми кнопку голосового ввода для одной фразы. «Повтори», «объясни иначе», «не понял», «дай подсказку», «пауза», «продолжим», «ответ…». Проверяй ответ кнопкой.</small>
@@ -170,9 +182,10 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
             </form>:<button className="primary" onClick={advance}>{bonus?'К итогу':session.step===total-1?'Подвести итог':theory?'К практике':'Дальше'}</button>}
             <small>Решай на доске. Для проверки введи итог без единиц или нажми кнопки стилусом. Рукопись остаётся черновиком.</small>
           </>}
+          </>}
         </>}
       </section>
-      {started&&<div hidden={paused}><Whiteboard scope={['lesson',l.n,session.run??0,bonus?'bonus':'work'].join('-')} paper={help?skill.board:theory||worked?lines:[q.text.length<46?q.text:'Нарисуй схему здесь']}/></div>}
+      {started&&<div hidden={paused||!!pdf}><Whiteboard scope={['lesson',l.n,session.run??0,bonus?'bonus':'work'].join('-')} paper={help?skill.board:theory||worked?lines:[q.text.length<46?q.text:'Нарисуй схему здесь']}/></div>}
     </>}
     {voice.status&&<p role="status" className="voice-status">{voice.status}</p>}
   </div>

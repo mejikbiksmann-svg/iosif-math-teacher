@@ -72,12 +72,81 @@ with sync_playwright() as pw:
     assert 'ошибок 1, подсказок 1' in p.inner_text('main')
     form=p.locator('.binding').first
     form.locator('[name=edition]').fill('Test edition')
-    form.locator('[name=file]').set_input_files({'name':'test.pdf','mimeType':'application/pdf','buffer':p.pdf()})
+    sample=browser.new_page()
+    sample.set_content('<style>@page{margin:0}body{margin:0}</style><div style="height:48vh;background:green">Exercise A</div><div style="height:48vh;background:red">Exercise B</div>')
+    sample_pdf=sample.pdf(print_background=True)
+    sample.close()
+    form.locator('[name=file]').set_input_files({'name':'test.pdf','mimeType':'application/pdf','buffer':sample_pdf})
     form.locator('[name=page]').fill('1')
     form.locator('button').click()
     expect(form).to_contain_text('Сохранено')
+    detail=p.locator('details').filter(has_text='Учебник · бумажный экземпляр')
+    detail.locator('summary').click()
+    for k,v in [('edition','Synthetic paper'),('page','1'),('exercise','A')]:
+        detail.locator('[name='+k+']').fill(v)
+    click('Записать с экземпляра')
+    expect(detail).to_contain_text('Записано')
+    workbook=p.locator('.binding').nth(1)
+    workbook.locator('[name=edition]').fill('Sample workbook')
+    workbook.locator('[name=file]').set_input_files({'name':'test2.pdf','mimeType':'application/pdf','buffer':sample_pdf})
+    workbook.locator('[name=page]').fill('2')
+    workbook.locator('button').click()
+    expect(workbook).to_contain_text('Сохранено')
     goto('lessons/g3-1');click('Пройти ещё раз')
+    expect(p.locator('.source')).to_contain_text('Synthetic paper · с. 1 · A')
     expect(p.locator('.source a')).to_contain_text('Test edition')
+    click('Читать без звука')
+    click('PDF на доску')
+    canvas=p.get_by_label('Выделить участок PDF')
+    expect(canvas).to_be_visible(timeout=12000)
+    canvas.scroll_into_view_if_needed()
+    box=canvas.bounding_box()
+    p.mouse.move(box['x']+.1*box['width'],box['y']+.1*box['height'])
+    p.mouse.down()
+    p.mouse.move(box['x']+.8*box['width'],box['y']+.36*box['height'],steps=8)
+    p.mouse.up()
+    click('Перенести фрагмент')
+    layer=p.locator('[data-underlay]')
+    expect(layer).to_have_count(1)
+    pixel=layer.evaluate("""async el=>{
+        const im=new Image(); im.src=el.getAttribute('href');await im.decode()
+        const c=document.createElement('canvas'),s=c.getContext('2d')
+        s.drawImage(im,0,0,100,100)
+        return [...s.getImageData(50,85,1,1).data,im.width,im.height]
+    }""")
+    assert pixel[1]>100 and pixel[0]<40 and pixel[4]>pixel[5],pixel
+    pdfsvg=p.locator('.pdf-sheet [data-paper]')
+    pdfsvg.scroll_into_view_if_needed()
+    pdfsvg.evaluate("""s=>{
+      const r=s.getBoundingClientRect()
+      for(const [type,x] of [['down',320],['move',360],['up',400]])
+       s.dispatchEvent(new PointerEvent('pointer'+type,{pointerId:77,pointerType:'pen',clientX:r.left+x,clientY:r.top+x/2,bubbles:true,cancelable:true,button:0,pressure:.7}))
+    }""")
+    ink=pdfsvg.locator(':scope > path')
+    expect(ink).to_have_count(1)
+    click('Разговор · тест');click('С чего начать?')
+    expect(p.locator('.test-talk')).to_contain_text('на листе')
+    click('К листу')
+    p.reload();click('Читать без звука');click('PDF на доску');click('Вернуть последний лист')
+    expect(ink).to_have_count(1)
+    click('Другой фрагмент');click('Весь лист на доску')
+    expect(layer).to_have_count(1)
+    expect(ink).to_have_count(0)
+    click('Вернуться к заданию урока')
+    expect(p.get_by_label('Ответ',exact=True)).to_be_visible()
+    assert not p.get_by_text('К практике',exact=True).count()
+    submit('3');click('К практике')
+    expect(p.locator('.source')).to_contain_text('Sample workbook')
+    expect(p.locator('.source')).not_to_contain_text('Synthetic paper')
+    click('PDF на доску')
+    expect(p.locator('.pdf-sheet')).to_contain_text('нет такого листа')
+    click('Вернуться к заданию урока')
+    expect(p.locator('main h2')).to_contain_text('47 + 6')
+    for s,b in [('53','Дальше'),('74','Дальше'),('15','Подвести итог')]:
+        submit(s);click(b)
+    click('Пройти ещё раз')
+    assert not errors,errors
+    print('Synthetic PDF crop pixels, separate full sheet, voice prompts, pen and reload OK',flush=True)
     goto('lessons')
     assert p.locator('.list-row').count()==136
     p.get_by_label('Номер или тема').fill('136')
@@ -145,12 +214,17 @@ with sync_playwright() as pw:
     print('Board pointer, touch, pinch, cancellation, shapes and geometry OK',flush=True)
 
     p.add_init_script("""window.lines=[]
+    Object.defineProperty(navigator,'mediaDevices',{value:{enumerateDevices:async()=>window.noMic?[]:[{kind:'audioinput'}]}})
     Object.defineProperty(window,'speechSynthesis',{value:{
       getVoices:()=>[{lang:'ru-RU',localService:true}],cancel:()=>window.stops=(window.stops||0)+1,
       speak:u=>lines.push(u.text)
     }})
     window.SpeechSynthesisUtterance=class {constructor(text){this.text=text}}
     window.SpeechRecognition=class {
+      static async available(o){
+        if(!o.processLocally||o.langs[0]!=='ru-RU')throw Error('wrong language mode')
+        return window.noPack?'downloadable':'available'
+      }
       processLocally=false
       abort(){}
       start(){if(!this.processLocally)throw Error('remote')
@@ -163,7 +237,11 @@ with sync_playwright() as pw:
     assert 'Здравствуй' in p.evaluate('lines[0]')
     click('Стоп');click('Повторить')
     assert p.evaluate('lines.length')==2
-    p.evaluate('window.deny=true')
+    p.evaluate('window.noMic=true')
+    click('Ответить голосом');expect(p.locator('main')).to_contain_text('Микрофон не найден')
+    p.evaluate('window.noMic=false;window.noPack=true')
+    click('Ответить голосом');expect(p.locator('main')).to_contain_text('Местное распознавание недоступно')
+    p.evaluate('window.noPack=false;window.deny=true')
     click('Ответить голосом');expect(p.locator('main')).to_contain_text('Микрофон закрыт')
     p.evaluate('window.deny=false')
     click('Ответить голосом');assert p.get_by_label('Ответ',exact=True).input_value()=='три'
@@ -213,6 +291,68 @@ with sync_playwright() as pw:
     click('Остановить микрофон')
     p.evaluate("window.deliver('девять')")
     expect(answer).to_have_value('шесть')
+    p.evaluate('window.delay=false')
+    click('Разговор · тест')
+    talk=p.locator('.test-talk')
+    expect(talk).to_contain_text('по сценарию')
+    def ask(q):say(q,'Спросить голосом')
+    ask('я не понял')
+    ask('второе')
+    expect(talk).to_contain_text('пару для умножения')
+    ask('почему?')
+    expect(talk).to_contain_text('равные группы')
+    ask('первое')
+    expect(talk).to_contain_text('группы точек')
+    ask('второе')
+    expect(talk).to_contain_text('другим способом')
+    last=p.evaluate('lines.at(-1)')
+    ask('повтори')
+    assert p.evaluate('lines.at(-1)')==last
+    stops=p.evaluate('stops');click('Стоп');assert p.evaluate('stops')>stops
+    ask('скажи правильный ответ')
+    expect(talk).to_contain_text('Оставим ответ тебе')
+    ask('ответ шесть')
+    expect(talk).to_contain_text('не проверяю')
+    ask('пауза');ask('продолжим')
+    p.evaluate('window.deny=true')
+    ask('привет')
+    expect(p.locator('main')).to_contain_text('Микрофон закрыт')
+    p.evaluate('window.deny=false')
+    p.get_by_label('Вопрос учителю').fill('полетим на Марс?')
+    click('Спросить')
+    expect(talk).to_contain_text('несколько коротких вопросов')
+    assert not p.evaluate("JSON.stringify(localStorage).includes('Марс')")
+    state=p.evaluate("JSON.parse(localStorage.getItem('math.grade3.v1')).sessions[2]")
+    assert state['step']==1 and state['attempts'][1]['hints']==4 and state['attempts'][1]['errors']==0 and not state['attempts'][1]['solved']
+    if os.getenv('PRIVATE_TEST'):
+        route='**/api/lesson-dialogue'
+        requests=[]
+        def adapter(r):
+            req=r.request
+            requests.append(req.post_data_json)
+            assert 'cookie' not in req.headers and req.headers['x-lesson-protocol']=='1'
+            if len(requests)==1:r.fulfill(json={'cue':'method'})
+            elif len(requests)==2:r.fulfill(json={'cue':'method','answer':'UNSAFE'})
+            else:r.fulfill(status=403,json={})
+        p.route(route,adapter)
+        def connect():talk.get_by_text('Передавать коды',exact=False).click()
+        connect();ask('с чего начать')
+        expect(talk).to_contain_text('пару для умножения')
+        ask('с чего начать')
+        expect(talk).to_contain_text('Продолжим на устройстве')
+        expect(talk).not_to_contain_text('UNSAFE')
+        assert requests==[{'phase':'verify','move':'method'},{'phase':'method','move':'method'}]
+        connect();ask('как проверить')
+        expect(talk).to_contain_text('Продолжим на устройстве')
+        assert len(requests)==3
+        ask('почему')
+        expect(talk).to_contain_text('равные группы')
+        assert len(requests)==3
+        p.unroute(route)
+    else:expect(talk).not_to_contain_text('Передавать коды')
+    ask('к заданию')
+    expect(answer).to_have_value('шесть')
+    print('Scripted voice conversation, choice context, hints, interruption, refusal, return OK',flush=True)
     p.evaluate('window.delay=false;window.SpeechRecognition=class{start(){window.unsafe=true}};void 0')
     click('Ответить голосом')
     assert not p.evaluate('!!window.unsafe')

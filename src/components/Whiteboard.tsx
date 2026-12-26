@@ -9,11 +9,11 @@ const distance = (a:Point,b:Point) => Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))
 const clamp = (z:number) => Math.min(5,Math.max(.18,z))
 
 // One camera in CSS pixels. A pen owns the stroke until release, even if a palm lands.
-export function Whiteboard({paper,scope}:{paper?:string[];scope:string}){
-  return <LoadBoard key={scope} scope={scope} paper={paper}/>
+export function Whiteboard({underlay,paper,scope}:{underlay?:{url:string;ratio:number};paper?:string[];scope:string}){
+  return <LoadBoard key={scope} scope={scope} underlay={underlay} paper={paper}/>
 }
 
-function LoadBoard({paper,scope}:{paper?:string[];scope:string}){
+function LoadBoard({underlay,paper,scope}:{underlay?:{url:string;ratio:number};paper?:string[];scope:string}){
   const [sheet,setSheet]=useState<Sheet>()
   useEffect(()=>{
     let active=true
@@ -21,10 +21,10 @@ function LoadBoard({paper,scope}:{paper?:string[];scope:string}){
       .catch(()=>{if(active)setSheet({initial:blank()})})
     return ()=>{active=false}
   },[scope])
-  return sheet?<Surface sheet={sheet} paper={paper} scope={scope}/>:<p>Открываю доску…</p>
+  return sheet?<Surface sheet={sheet} underlay={underlay} paper={paper} scope={scope}/>:<p>Открываю доску…</p>
 }
 
-function Surface({paper,scope,sheet}: {paper?:string[];scope:string;sheet:Sheet}) {
+function Surface({underlay,paper,scope,sheet}: {underlay?:{url:string;ratio:number};paper?:string[];scope:string;sheet:Sheet}) {
   const host = useRef<HTMLDivElement>(null)
   const [reset, setReset] = useState(0)
   useEffect(()=>{
@@ -103,7 +103,7 @@ function Surface({paper,scope,sheet}: {paper?:string[];scope:string;sheet:Sheet}
     }
   },[reset,scope])
   return <div ref={host} className="math-board">
-    <Canvas paper={paper} sheet={sheet}/>
+    <Canvas underlay={underlay} paper={paper} sheet={sheet}/>
     <button className="home-view" onClick={()=>setReset(r=>r+1)}><output/> · В центр</button>
   </div>
 }
