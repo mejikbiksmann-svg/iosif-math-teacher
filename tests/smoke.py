@@ -212,6 +212,17 @@ with sync_playwright() as pw:
     drag(350,h-60,390,h-80)
     assert strokes()>=2
     print('Board pointer, touch, pinch, cancellation, shapes and geometry OK',flush=True)
+    # Reload immediately after pointerup, before a pending IDB write can finish.
+    for _ in range(5):
+        svg.scroll_into_view_if_needed()
+        before=strokes()
+        click('Стилус')
+        drag(145,300,250,350)
+        assert strokes()==before+1
+        p.reload()
+        svg.wait_for()
+        assert strokes()==before+1
+    print('Immediate reload after pen release OK',flush=True)
 
     p.add_init_script("""window.lines=[]
     Object.defineProperty(navigator,'mediaDevices',{value:{enumerateDevices:async()=>window.noMic?[]:[{kind:'audioinput'}]}})

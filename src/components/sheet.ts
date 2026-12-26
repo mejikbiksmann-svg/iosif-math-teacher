@@ -31,25 +31,57 @@ function database(){
   return connection
 }
 
+// A reload can terminate a readwrite transaction after the pen lifts but
+// before the browser commits it. Mirror only outstanding writes on exit.
+// Never serialize imported images. Keep normal pen moves off Web Storage.
+const pending=new Map<string,Draft>()
+const recoveryKey=(key:string)=>'grade3.unfinished.'+key
+function rescue(key:string,draft:Draft){
+  try{sessionStorage.setItem(recoveryKey(key),JSON.stringify(draft))}catch{ /* quota or private mode */ }
+}
+window.addEventListener('pagehide',()=>{
+  for(const [key,draft] of pending)rescue(key,draft)
+})
+function write(db:IDBDatabase,key:string,draft:Draft){
+  pending.set(key,draft)
+  if(document.hidden)rescue(key,draft)
+  return new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction('sheets','readwrite')
+    tx.oncomplete=()=>{
+      if(pending.get(key)===draft){
+        pending.delete(key)
+        try{sessionStorage.removeItem(recoveryKey(key))}catch{ /* no tab storage */ }
+      }
+      resolve()
+    }
+    tx.onabort=()=>reject(tx.error)
+    tx.objectStore('sheets').put(draft,key)
+    tx.commit?.()
+  })
+}
+
 export async function loadSheet(key:string):Promise<Sheet>{
   const db=await database()
-  const saved=await new Promise<Draft|undefined>((resolve,reject)=>{
+  const stored=await new Promise<Draft|undefined>((resolve,reject)=>{
     const req=db.transaction('sheets').objectStore('sheets').get(key)
     req.onsuccess=()=>resolve(req.result)
     req.onerror=()=>reject(req.error)
   })
+  let interrupted=pending.get(key)
+  if(!interrupted)try{
+    const saved=JSON.parse(sessionStorage.getItem(recoveryKey(key))??'null')
+    if(valid(saved?.current))interrupted=saved
+  }catch{ /* keep the original copy */ }
+  const saved=interrupted??stored
   const recovered=!!saved&&!valid(saved.current)
   if(recovered&&!valid(saved?.previous))throw Error('Damage to both copies')
   const initial:Draft=saved?{
     current:recovered?saved.previous!:saved.current,
     previous:!recovered&&valid(saved.previous)?saved.previous:undefined
   }:blank()
-  return {initial,recovered,write:({current,previous})=> new Promise<void>((resolve,reject)=>{
-    const tx=db.transaction('sheets','readwrite')
-    tx.oncomplete=()=>resolve()
-    tx.onabort=()=>reject(tx.error)
-    tx.objectStore('sheets').put({
-      current:portable(current),previous:previous&&portable(previous)
-    },key)
-  })}
+  const persist=({current,previous}:Draft)=>write(db,key,{
+    current:portable(current),previous:previous&&portable(previous)
+  })
+  if(interrupted)await persist(initial).catch(()=>{/* keep the tab copy */})
+  return {initial,recovered,write:persist}
 }

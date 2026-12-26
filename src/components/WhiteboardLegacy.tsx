@@ -1,5 +1,5 @@
 import type { Sheet } from "./sheet"
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Hand, Brush, Circle, Eraser, ImagePlus, Minus, MousePointer2, MoveRight, RotateCcw, RotateCw, Ruler, Square, Trash2, Type } from 'lucide-react'
 
 type Point = { x: number; y: number }
@@ -139,7 +139,7 @@ export function Whiteboard({paper,sheet,underlay}: {underlay?:{url:string;ratio:
   function currentBoard(): BoardState { return { strokes: strokesRef.current, shapes: shapesRef.current } }
   function snapshot() { const prior=currentBoard(); before.current=prior; setUndoStack(stack => [...stack.slice(-79), prior]); setRedoStack([]) }
 
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     function flush(){
       if(!pending.current||!sheet.write)return
       pending.current=false
