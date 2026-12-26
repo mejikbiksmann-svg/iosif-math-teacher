@@ -46,6 +46,8 @@ with sync_playwright() as pw:
     click('Начать урок')
     click('Читать без звука')
     assert '/lessons/g3-1' in p.url
+    if not os.getenv('REALTIME_TEST'):
+        assert not p.get_by_text('Живой разговор',exact=False).count()
     assert not p.locator('body').evaluate('(b)=>b.scrollWidth>innerWidth')
     if os.getenv('SNAP'): p.screenshot(path='../lesson.png',full_page=True)
     submit('100')
@@ -73,7 +75,7 @@ with sync_playwright() as pw:
     form=p.locator('.binding').first
     form.locator('[name=edition]').fill('Test edition')
     sample=browser.new_page()
-    sample.set_content('<style>@page{margin:0}body{margin:0}</style><div style="height:48vh;background:green">Exercise A</div><div style="height:48vh;background:red">Exercise B</div>')
+    sample.set_content('<style>@page{margin:0}body{margin:0}</style><div style="height:48vh;background:green;position:relative"><span style="position:absolute;left:20%;top:40%">Exercise A</span></div><div style="height:48vh;background:red;position:relative"><span style="position:absolute;left:20%;top:40%">Exercise B</span></div>')
     sample_pdf=sample.pdf(print_background=True)
     sample.close()
     form.locator('[name=file]').set_input_files({'name':'test.pdf','mimeType':'application/pdf','buffer':sample_pdf})
@@ -108,6 +110,10 @@ with sync_playwright() as pw:
     click('Перенести фрагмент')
     layer=p.locator('[data-underlay]')
     expect(layer).to_have_count(1)
+    extracted=p.locator('.pdf-sheet details')
+    extracted.locator('summary').click()
+    expect(extracted).to_contain_text('Exercise A')
+    expect(extracted).not_to_contain_text('Exercise B')
     pixel=layer.evaluate("""async el=>{
         const im=new Image(); im.src=el.getAttribute('href');await im.decode()
         const c=document.createElement('canvas'),s=c.getContext('2d')
@@ -132,6 +138,7 @@ with sync_playwright() as pw:
     click('Другой фрагмент');click('Весь лист на доску')
     expect(layer).to_have_count(1)
     expect(ink).to_have_count(0)
+    expect(extracted).to_contain_text('Exercise B')
     click('Вернуться к заданию урока')
     expect(p.get_by_label('Ответ',exact=True)).to_be_visible()
     assert not p.get_by_text('К практике',exact=True).count()

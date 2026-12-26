@@ -1,3 +1,5 @@
+import type {Mark} from '../realtime/marks'
+import {TeacherLayer} from '../realtime/TeacherLayer'
 import type { Sheet } from "./sheet"
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Hand, Brush, Circle, Eraser, ImagePlus, Minus, MousePointer2, MoveRight, RotateCcw, RotateCw, Ruler, Square, Trash2, Type } from 'lucide-react'
@@ -75,7 +77,7 @@ const StrokePath = memo(function StrokePath({ stroke }: { stroke: Stroke }) {
   return <path d={pathFor(stroke.points)} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round" />
 })
 
-export function Whiteboard({paper,sheet,underlay}: {underlay?:{url:string;ratio:number};paper?:string[];sheet:Sheet}) {
+export function Whiteboard({paper,sheet,underlay,marks}: {marks?:Mark[];underlay?:{url:string;ratio:number};paper?:string[];sheet:Sheet}) {
   const {current:initial,previous}=sheet.initial
   const [saveError,setSaveError]=useState(!sheet.write)
   const pending=useRef(false)
@@ -828,6 +830,7 @@ export function Whiteboard({paper,sheet,underlay}: {underlay?:{url:string;ratio:
       </div>
 
       <svg ref={svgRef} data-paper="" data-tool={tool} width="100%" style={{ display: 'block', height: 'min(72vh, 680px)', minHeight: 560, touchAction: 'none', cursor: tool === 'eraser' ? 'cell' : tool === 'select' ? 'default' : 'crosshair', backgroundColor: '#ffffff', backgroundImage: 'radial-gradient(circle, #dfe3ea 1px, transparent 1px)', backgroundSize: '24px 24px' }} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={endDrawing} onPointerCancel={endDrawing} onLostPointerCapture={endDrawing} aria-label="Интерактивная учебная доска">
+        {marks?.length?<TeacherLayer marks={marks}/>:null}
         {underlay&&<image data-underlay="" pointerEvents="none" href={underlay.url} x="240" y="133" width="720" height={Math.min(416,720/underlay.ratio)} preserveAspectRatio="xMidYMin meet"/>}
         {paper && <g key={paper.join(' ')} className="chalk" pointerEvents="none">
           {paper.map((line,i)=><text key={i} x="310" y={185+44*i} fontSize={Math.min(32,860/line.length)} fontWeight={600} fill="#215a48" style={{animationDelay:i*0.55+'s'}}>{line}</text>)}

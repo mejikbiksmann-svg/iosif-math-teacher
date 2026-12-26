@@ -1,7 +1,8 @@
 import {TestTalk} from './TestTalk'
 import {speech} from './talk'
 import {PdfSheet} from './PdfSheet'
-import { useState } from 'react'
+import { lazy,Suspense,useState } from 'react'
+import type {Mark} from '../realtime/marks'
 import { Whiteboard } from '../components/Whiteboard'
 import { navigate } from '../navigation/router'
 import { normalize, correct, fresh, lessons, read, required, save, stages, summarize, url, type Lesson, type Session } from './model'
@@ -10,12 +11,19 @@ import { SourceLink } from './Library'
 import type { Intent } from './dialogue'
 import { useVoice } from './useVoice'
 
+const Live=import.meta.env.VITE_PRIVATE_REALTIME==='true'&&!location.hostname.endsWith('github.io')?
+  lazy(()=>import('../realtime/LiveLesson').catch(()=>({
+    default:({back}:{back:()=>void})=><button onClick={back}>Связь недоступна. Вернуться к заданию</button>
+  }))):null
+
 export function Tutor({lesson:l}:{lesson:Lesson}){
   const [session,setSession]=useState<Session>(()=>read().sessions[l.n]??fresh())
   const [started,start]=useState(false)
   const [value,setValue]=useState('')
   const [rephrase,showParts]=useState(false)
   const [message,setMessage]=useState('')
+  const [live,setLive]=useState(false)
+  const [marks,mark]=useState<Mark[]>([])
   const [talk,openTalk]=useState(false)
   const [pdf,setPdf]=useState<{file:File;page:number;scope:string}>()
   const [paused,pause]=useState(false)
@@ -143,7 +151,7 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
       {result.next&&<button className="primary" onClick={()=>navigate(url(result.next!))}>К следующему уроку</button>}
     </section>:<>
       <section className="card">
-        <SourceLink key={source} source={source} lesson={l} onPick={started&&!paused&&!talk&&!pdf&&!bonus?input=>{voice.stop();setPdf(input)}:undefined}/>
+        <SourceLink key={source} source={source} lesson={l} onPick={started&&!live&&!paused&&!talk&&!pdf&&!bonus?input=>{voice.stop();setPdf(input)}:undefined}/>
         {pdf?<>{talk?talkPanel:<>{talkButton}<button onClick={voice.stop}>Стоп</button></>}
           <PdfSheet {...pdf} onSheet={()=>{openTalk(false);voice.say('Я перенёс задание на доску. Прочитай условие. Обведи важные слова и попробуй решить. Я не вижу, что написано на листе.')}}
             onClose={()=>{openTalk(false);setPdf(undefined);voice.say(solved?'Этот шаг решён.':q.text)}}/>
@@ -152,7 +160,12 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
           <button onClick={()=>{persist(session);start(true)}}>Читать без звука</button>
           <p>Речь и микрофон работают только при локальной поддержке русского языка. Звук не записывается приложением.</p>
         </>:<>
-          {talk?<><h2>{q.text}</h2>{talkPanel}</>:<>
+          {live&&Live?<Suspense fallback={<button onClick={()=>setLive(false)}>Вернуться в урок</button>}>
+            <Live lesson={l.n} index={index} question={q.text}
+              add={m=>mark(list=>[...list,m].slice(-4))}
+              assisted={()=>{update(false,true);setMessage('Вернёмся к задаче. Введи свой ответ.')}}
+              back={()=>{mark([]);setLive(false)}}/>
+          </Suspense>:talk?<><h2>{q.text}</h2>{talkPanel}</>:<>
           <div className="tools">
             <button type="button" onClick={voice.listening?voice.stop:voice.listen}>{voice.listening?'Остановить микрофон':paused||solved?'Голосовая команда':'Ответить голосом'}</button>
             <button onClick={()=>setPause(!paused)}>{paused?'Продолжить':'Пауза'}</button>
@@ -160,6 +173,7 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
             {!paused&&<><button onClick={()=>voice.say(message||prompt,true)}>Повторить</button>
               <button onClick={()=>voice.enabled?voice.mute():voice.enable(prompt)}>{voice.enabled?'Без звука':'Включить голос'}</button></>}
             {!paused&&!solved&&talkButton}
+            {Live&&!paused&&!solved&&!bonus&&!exam&&<button onClick={()=>{voice.stop();setLive(true)}}>Живой разговор · с разрешения родителя</button>}
             {bonus&&!solved&&<button onClick={()=>{voice.stop();pause(false);challenge(false)}}>К итогу</button>}
           </div>
           <small>Нажми кнопку голосового ввода для одной фразы. «Повтори», «объясни иначе», «не понял», «дай подсказку», «пауза», «продолжим», «ответ…». Проверяй ответ кнопкой.</small>
@@ -185,7 +199,7 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
           </>}
         </>}
       </section>
-      {started&&<div hidden={paused||!!pdf}><Whiteboard scope={['lesson',l.n,session.run??0,bonus?'bonus':'work'].join('-')} paper={help?skill.board:theory||worked?lines:[q.text.length<46?q.text:'Нарисуй схему здесь']}/></div>}
+      {started&&<div hidden={paused||!!pdf}><Whiteboard marks={live?marks:undefined} scope={['lesson',l.n,session.run??0,bonus?'bonus':'work'].join('-')} paper={help?skill.board:theory||worked?lines:[q.text.length<46?q.text:'Нарисуй схему здесь']}/></div>}
     </>}
     {voice.status&&<p role="status" className="voice-status">{voice.status}</p>}
   </div>

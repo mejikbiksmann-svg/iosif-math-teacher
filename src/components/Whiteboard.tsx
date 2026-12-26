@@ -1,3 +1,4 @@
+import type {Mark} from '../realtime/marks'
 import { useEffect, useRef, useState } from 'react'
 import { Whiteboard as Canvas } from './WhiteboardLegacy'
 
@@ -9,11 +10,11 @@ const distance = (a:Point,b:Point) => Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))
 const clamp = (z:number) => Math.min(5,Math.max(.18,z))
 
 // One camera in CSS pixels. A pen owns the stroke until release, even if a palm lands.
-export function Whiteboard({underlay,paper,scope}:{underlay?:{url:string;ratio:number};paper?:string[];scope:string}){
-  return <LoadBoard key={scope} scope={scope} underlay={underlay} paper={paper}/>
+export function Whiteboard({marks,underlay,paper,scope}:{marks?:Mark[];underlay?:{url:string;ratio:number};paper?:string[];scope:string}){
+  return <LoadBoard key={scope} scope={scope} marks={marks} underlay={underlay} paper={paper}/>
 }
 
-function LoadBoard({underlay,paper,scope}:{underlay?:{url:string;ratio:number};paper?:string[];scope:string}){
+function LoadBoard({marks,underlay,paper,scope}:{marks?:Mark[];underlay?:{url:string;ratio:number};paper?:string[];scope:string}){
   const [sheet,setSheet]=useState<Sheet>()
   useEffect(()=>{
     let active=true
@@ -21,10 +22,10 @@ function LoadBoard({underlay,paper,scope}:{underlay?:{url:string;ratio:number};p
       .catch(()=>{if(active)setSheet({initial:blank()})})
     return ()=>{active=false}
   },[scope])
-  return sheet?<Surface sheet={sheet} underlay={underlay} paper={paper} scope={scope}/>:<p>Открываю доску…</p>
+  return sheet?<Surface sheet={sheet} marks={marks} underlay={underlay} paper={paper} scope={scope}/>:<p>Открываю доску…</p>
 }
 
-function Surface({underlay,paper,scope,sheet}: {underlay?:{url:string;ratio:number};paper?:string[];scope:string;sheet:Sheet}) {
+function Surface({marks,underlay,paper,scope,sheet}: {marks?:Mark[];underlay?:{url:string;ratio:number};paper?:string[];scope:string;sheet:Sheet}) {
   const host = useRef<HTMLDivElement>(null)
   const [reset, setReset] = useState(0)
   useEffect(()=>{
@@ -103,7 +104,7 @@ function Surface({underlay,paper,scope,sheet}: {underlay?:{url:string;ratio:numb
     }
   },[reset,scope])
   return <div ref={host} className="math-board">
-    <Canvas underlay={underlay} paper={paper} sheet={sheet}/>
+    <Canvas marks={marks} underlay={underlay} paper={paper} sheet={sheet}/>
     <button className="home-view" onClick={()=>setReset(r=>r+1)}><output/> · В центр</button>
   </div>
 }
