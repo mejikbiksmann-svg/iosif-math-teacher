@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { navigate, routePath } from '../navigation/router'
-import { checks, lessons, nextLesson, read, url, type Lesson } from './model'
+import { checks, lessons, nextLesson, read, recoveryNotice, url, type Lesson } from './model'
 import { Library } from './Library'
 import { Tutor } from './Tutor'
 import './course.css'
@@ -28,6 +28,12 @@ function Catalog({list,title}:{list:Lesson[];title:string}){
   </div>
 }
 export function MathPage({route}:{route:string}){
+  read()
+  const notice=recoveryNotice()
+  return <>{notice&&<p role="status">{notice}</p>}<Content route={route}/></>
+}
+
+function Content({route}:{route:string}){
   const journal=read()
   const done=lessons.filter(l=>journal.sessions[l.n]?.done)
   const next=nextLesson(journal)

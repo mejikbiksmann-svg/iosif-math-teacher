@@ -155,7 +155,8 @@ with sync_playwright() as pw:
       abort(){}
       start(){if(!this.processLocally)throw Error('remote')
       if(window.deny)this.onerror({error:'not-allowed'})
-      else this.onresult({results:[[{transcript:'три'}]]})}
+      else if(window.delay)window.deliver=t=>this.onresult({results:[[{transcript:t}]]})
+      else this.onresult({results:[[{transcript:window.phrase||'три'}]]})}
     }""")
     goto('lessons/g3-1')
     click('Начать с голосом')
@@ -172,6 +173,150 @@ with sync_playwright() as pw:
     assert 'Спасибо' in p.evaluate('lines.at(-1)')
     assert not errors,errors
     print('Mock local voice, stop/repeat, denied mic, dictation and summary OK')
+    # Voice commands are opt-in, consumed once and constrained to the current step.
+    def say(text, button='Ответить голосом'):
+        p.evaluate('(t)=>window.phrase=t',text)
+        click(button)
+        expect(p.get_by_role('button',name='Остановить микрофон',exact=True)).to_have_count(0)
+    goto('lessons/g3-2')
+    click('Начать с голосом')
+    say('Соломон Борисович, повтори, пожалуйста!')
+    assert 'Сколько троек' in p.evaluate('lines.at(-1)')
+    say('дай подсказку')
+    assert 'первый шаг' in p.inner_text('main')
+    say('объясни иначе')
+    assert course[1]['again'] in p.inner_text('main')
+    say('я не понял')
+    assert course[1]['again'] in p.inner_text('main')
+    say('мой ответ: четыре')
+    answer=p.get_by_label('Ответ',exact=True)
+    expect(answer).to_have_value('четыре')
+    say('скажи правильный ответ')
+    expect(answer).to_have_value('четыре')
+    expect(p.locator('main')).to_contain_text('короткие команды')
+    say('пауза')
+    expect(answer).to_have_count(0)
+    say('ответ 29','Голосовая команда')
+    expect(answer).to_have_count(0)
+    say('продолжим','Голосовая команда')
+    expect(answer).to_have_value('четыре')
+    session=p.evaluate("JSON.parse(localStorage.getItem('math.grade3.v1')).sessions[2]")
+    assert session['attempts'][0]['hints']==3 and session['attempts'][0]['errors']==0
+    assert not session['attempts'][0]['solved']
+    click('Проверить')
+    say('дальше','Голосовая команда')
+    assert '42 : 7' in p.inner_text('main')
+    say('ответ шесть')
+    expect(answer).to_have_value('шесть')
+    p.evaluate('window.delay=true')
+    click('Ответить голосом')
+    click('Остановить микрофон')
+    p.evaluate("window.deliver('девять')")
+    expect(answer).to_have_value('шесть')
+    p.evaluate('window.delay=false;window.SpeechRecognition=class{start(){window.unsafe=true}};void 0')
+    click('Ответить голосом')
+    assert not p.evaluate('!!window.unsafe')
+    expect(p.locator('main')).to_contain_text('Местное распознавание недоступно')
+    print('Commands, pause/resume, confirmation, cancelled and unsupported local speech OK',flush=True)
+
+    # Save drawing and viewport, keep lessons separate, then undo a clear after reload.
+    svg.scroll_into_view_if_needed()
+    mouse(180,325,340,360)
+    assert strokes()==1
+    click('Стикер')
+    drag(320,250,320,250)
+    p.get_by_label('Текст стикера').fill('План')
+    p.keyboard.press('Tab')
+    drag(180,300,280,355,'touch')
+    saved=view()
+    p.reload()
+    click('Читать без звука')
+    expect(p.locator('main h2')).to_contain_text('42 : 7')
+    expect(answer).to_have_value('')
+    expect(svg).to_contain_text('План')
+    assert strokes()==1 and view()==saved
+    click('Очистить доску')
+    assert strokes()==0
+    click('← Мои уроки')
+    goto('lessons/g3-3')
+    click('Читать без звука')
+    svg.wait_for()
+    assert strokes()==0 and 'План' not in svg.text_content()
+    goto('dashboard')
+    click('Продолжить')
+    assert '/lessons/g3-3' in p.url
+    goto('lessons/g3-2')
+    click('Читать без звука')
+    svg.wait_for()
+    assert strokes()==0
+    click('Отменить')
+    expect(svg).to_contain_text('План')
+    assert strokes()==1
+    goto('board')
+    expect(svg.locator('ellipse')).to_have_count(1)
+    expect(svg).not_to_contain_text('План')
+    p.evaluate("localStorage.setItem('math.grade3.v1','{broken')")
+    goto('lessons/g3-2')
+    expect(p.locator('main')).to_contain_text('запасной копии')
+    click('Читать без звука')
+    expect(p.locator('main h2')).to_contain_text('42 : 7')
+    assert not errors,errors
+    print('Saved steps, board, camera, isolation, undo after reload and journal recovery OK',flush=True)
+
+    goto('lessons/g3-19')
+    click('Читать без звука')
+    for i,key in enumerate(answers[18][:-1]):
+        if i==4:
+            submit('9876')
+        submit(key)
+        click('К практике' if i==0 else 'Дальше' if i<4 else 'Подвести итог')
+    click('К следующему уроку');click('Читать без звука')
+    assert course[19]['questions'][4]['text'] in p.inner_text('main')
+    assert 'В прошлой работе' in p.inner_text('main')
+    for w,h in [(390,844),(768,1024),(1024,768),(1366,820)]:
+        p.set_viewport_size({'width':w,'height':h})
+        assert p.evaluate("document.body.scrollWidth <= innerWidth"), w
+    assert not errors,errors
+    print('Targeted correction and responsive widths OK',flush=True)
+    # Simulate local data loss in an isolated test browser only.
+    p.evaluate("""async ()=>{
+        const db=await new Promise((resolve,reject)=>{
+          const r=indexedDB.open('grade3-drawing-v1')
+          r.onsuccess=()=>resolve(r.result)
+          r.onerror=()=>reject(r.error)
+        })
+        await new Promise((resolve,reject)=>{
+          const tx=db.transaction('sheets','readwrite')
+          const store=tx.objectStore('sheets')
+          const key='lesson-2-0-work'
+          const req=store.get(key)
+          req.onsuccess=()=>{
+            const previous=req.result.current
+            store.put({current:{strokes:null},previous},key)
+          }
+          tx.oncomplete=resolve
+          tx.onabort=()=>reject(tx.error)
+        })
+        db.close()
+    }""")
+    goto('lessons/g3-2')
+    click('Читать без звука')
+    expect(svg).to_contain_text('План')
+    expect(p.locator('.draft-note')).to_contain_text('Открыта запасная копия')
+    p.evaluate("""()=>{
+      localStorage.setItem('math.grade3.v1','{invalid')
+      localStorage.setItem('math.grade3.v1.backup','broken')
+    }""")
+    goto('lessons/g3-3')
+    expect(p.locator('main')).to_contain_text('Обе копии')
+    click('Читать без звука')
+    submit('2')
+    click('К практике')
+    assert p.evaluate("localStorage.getItem('math.grade3.v1')")=='{invalid'
+    assert p.evaluate("localStorage.getItem('math.grade3.v1.backup')")=='broken'
+    p.evaluate('localStorage.clear()')
+    assert not errors,errors
+    print('Drawing fallback and preservation of two unreadable progress copies OK',flush=True)
     if os.getenv('ALL_LESSONS'):
         p.evaluate('localStorage.clear()')
         for n,keys in enumerate(answers,1):

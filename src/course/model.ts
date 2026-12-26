@@ -12,25 +12,79 @@ export type Summary = {
   date:string; lesson:number; topic:string; covered:number[]; independent:number[];
   assisted:number[]; errors:number[]; understanding:string; repeat:number[]; next:number|null; attempts:Attempt[]
 }
-export type Session = {step:number; attempts:Attempt[]; done:boolean; updated:number; bonus?:boolean; order?:number[]}
+export type Session = {run?:number;step:number; attempts:Attempt[]; done:boolean; updated:number; bonus?:boolean; order?:number[]}
 export type Journal = {sessions:Record<number,Session>; reports:Summary[]}
 const slot='math.grade3.v1'
 export const fresh=():Session=>({step:0,attempts:[],done:false,updated:0})
 let memory:Journal={sessions:{},reports:[]}
+let volatile=false
+let recovered=false
+let malformed=false
+let cached:string|undefined
+const backup=slot+'.backup'
+const validLesson=(n:number)=>Number.isInteger(n)&&n>0&&n<=lessons.length
+function parse(raw:string|null):Journal|undefined{
+  if(!raw)return
+  if(raw===cached)return memory
+  try{
+    const j=JSON.parse(raw) as Journal
+    if(!j.sessions||typeof j.sessions!=='object'||Array.isArray(j.sessions)||!Array.isArray(j.reports))return
+    for(const [id,s] of Object.entries(j.sessions)){
+      if(!validLesson(+id)||!Array.isArray(s.attempts)||typeof s.done!=='boolean')return
+      const size=required(lessons[+id-1])
+      if(!Number.isInteger(s.step)||s.step<0||s.step>=size)return
+      if(s.order&&(!Array.isArray(s.order)||s.order.length!==size||new Set(s.order).size!==size||
+        !s.order.every(i=>Number.isInteger(i)&&i>=0&&i<size)))return
+      if(s.attempts.some(a=>!a||!validLesson(a.skill)||typeof a.solved!=='boolean'))return
+      if(s.done&&(s.attempts.length!==size||s.attempts.some(a=>!a.solved)))return
+    }
+    for(const r of j.reports){
+      if(!validLesson(r.lesson)||(r.next!==null&&!validLesson(r.next))||
+        ![r.covered,r.repeat,r.independent,r.assisted,r.errors,r.attempts].every(Array.isArray)||
+        !r.covered.every(validLesson)||!r.repeat.every(validLesson)||!r.attempts.every(a=>validLesson(a.skill)))return
+    }
+    cached=raw
+    return j
+  }catch{return}
+}
+export function recoveryNotice(){
+  if(malformed)return 'Обе копии журнала не читаются. Они не перезаписаны. Новые занятия сохраняются только в этой вкладке.'
+  return recovered?'Журнал открыт из запасной копии на этом устройстве.':''
+}
 export function read():Journal {
   if(volatile)return memory
-  try {
-    const value=JSON.parse(localStorage.getItem(slot)??'null')
-    if(value?.sessions && Array.isArray(value.reports))memory=value
-  } catch { /* use current session */ }
+  try{
+    const primary=localStorage.getItem(slot)
+    const main=parse(primary)
+    if(main)return memory=main
+    const secondary=localStorage.getItem(backup)
+    const copy=parse(secondary)
+    if(copy){
+      recovered=true
+      return memory=copy
+    }
+    if(primary!==null||secondary!==null){
+      malformed=true
+      volatile=true
+    } else {
+      cached=undefined
+      memory={sessions:{},reports:[]}
+    }
+  }catch{volatile=true}
   return memory
 }
-let volatile=false
 export function save(n:number, session:Session, report?:Summary){
-  const journal=volatile?memory:read()
+  const journal=read()
   memory={sessions:{...journal.sessions,[n]:{...session,updated:Date.now()}},reports:report?[...journal.reports,report]:journal.reports}
-  try {localStorage.setItem(slot,JSON.stringify(memory));volatile=false;return true}
-  catch {volatile=true;return false}
+  if(malformed)return false
+  try{
+    const raw=JSON.stringify(memory)
+    localStorage.setItem(slot,raw)
+    cached=raw
+    volatile=false
+    try{localStorage.setItem(backup,raw)}catch{ /* Primary succeeded. Keep the last valid backup. */ }
+    return true
+  }catch{volatile=true;return false}
 }
 export function nextLesson(j:Journal){
   const recent=lessons.filter(l=>j.sessions[l.n]&&!j.sessions[l.n].done).sort((a,b)=>j.sessions[b.n].updated-j.sessions[a.n].updated)

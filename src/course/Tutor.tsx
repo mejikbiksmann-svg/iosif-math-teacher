@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Whiteboard } from '../components/Whiteboard'
 import { navigate } from '../navigation/router'
-import { correct, fresh, lessons, read, required, save, stages, summarize, url, type Lesson, type Session } from './model'
+import { normalize, correct, fresh, lessons, read, required, save, stages, summarize, url, type Lesson, type Session } from './model'
 import { Sketch } from './Sketch'
 import { SourceLink } from './Library'
+import type { Intent } from './dialogue'
 import { useVoice } from './useVoice'
 
 export function Tutor({lesson:l}:{lesson:Lesson}){
@@ -15,7 +16,6 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
   const [paused,pause]=useState(false)
   const [warning,warn]=useState(false)
   const [bonus,challenge]=useState(false)
-  const voice=useVoice(setValue)
   const total=required(l)
   const exam=l.kind==='test'
   const repair=l.kind==='repair'
@@ -43,6 +43,32 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
   const lines=worked&&!bonus?skill.board:l.board
   const prompt=[theory&&worked?intro:'',explanation,(theory||worked)&&!exam?lines.join('. '):'',q.text].filter(Boolean).join(' ')
   const greeting='Здравствуй! Я Соломон Борисович. Сегодня у нас такая цель. '+l.title+'. '
+  const voice=useVoice(paused?'paused':solved?'solved':'working',handleIntent)
+  function setPause(next:boolean){
+    voice.stop()
+    pause(next)
+    if(!next)voice.say(solved?'Этот шаг решён.':prompt)
+  }
+  function handleIntent(intent:Intent){
+    if(intent.type==='pause')return setPause(true)
+    if(intent.type==='resume'){
+      if(paused)return setPause(false)
+      return 'Мы уже занимаемся. Можно продолжать в своём темпе.'
+    }
+    if(paused)return 'Сейчас пауза. Когда захочешь, скажи «продолжим».'
+    if(intent.type==='repeat')return voice.say(message||prompt,true)
+    if(solved){
+      if(intent.type==='next'&&!bonus&&session.step+1<total)return advance()
+      return 'Этот шаг решён. Выбери, что делать дальше.'
+    }
+    if(intent.type==='hint')return support(true,'hint')
+    if(intent.type==='explain')return support(true,'example')
+    if(intent.type==='answer'&&typeof intent.value==='string'&&intent.value.length<=100&&normalize(intent.value)){
+      setValue(intent.value)
+      return 'Проверь, что я услышал, затем нажми «Проверить».'
+    }
+    return 'Я пока понимаю короткие команды. Можно сказать «повтори» или ввести ответ.'
+  }
   const result=summarize(l,session)
   function persist(s:Session,finish=false){
     const ordered={...s,order}
@@ -59,23 +85,27 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
     persist({...session,attempts:[...session.attempts.slice(0,session.step),a]})
   }
   function tell(line:string){setMessage(line);voice.say(line)}
-  function support(hint=false){
+  function support(hint=false,kind?:'hint'|'example'){
     const count=bonus?challengeTries:current.errors+current.hints
     update(false,hint)
     showParts(true)
     const parts=q.text.split(/(?<=[.?])\s+/)
-    const idea=count%2===0?skill.again:
+    const idea=kind==='hint'?
+      (parts.length>1?'Выдели, что известно. '+parts[0]+' Отметь на схеме, что нужно узнать.':
+        'Сравни условие с примером на доске. Какой первый шаг подойдёт здесь?'):
+      kind==='example'||count%2===0?skill.again:
       skill.explain+' '+(parts.length>1?'Сначала нарисуй условие. '+parts[0]+' Теперь посмотри, что нужно узнать.':'Расставь данные на доске. Сверь каждый шаг с образцом.')
     tell((hint?'Зайдём с другой стороны. ':'Пока не сошлось. ')+idea+(count?' Можно взять паузу.':''))
   }
   function check(){
-    if(!value.trim()||solved||paused)return
+    if(!value.trim()||solved||paused||voice.listening)return
     if(!correct(l.n,index,value)){support();return}
     update(true)
     tell(bonus?'Задача со звёздочкой решена!':session.step===total-1?'Верно! Когда будешь готов, подведём итог.':help?'Теперь получилось!':'Верно! Продолжим, когда захочешь.')
   }
   function advance(){
     if(!solved)return
+    voice.stop()
     showParts(false);setMessage('');setValue('')
     if(bonus){challenge(false);voice.stop();return}
     if(session.step+1===total){
@@ -102,23 +132,25 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
       <button onClick={()=>voice.say(result.understanding,true)}>Повторить итог</button>
       <button onClick={voice.stop}>Стоп</button>
       {!session.bonus?<button onClick={()=>{start(true);challenge(true);setValue('');setMessage('');voice.say('Отдельная задача со звёздочкой. '+l.questions[total].text)}}>★ Задача для подготовки к 57-й школе</button>:<p>★ Дополнительная задача решена</p>}
-      <button onClick={()=>{voice.stop();persist(fresh());start(false);showParts(false);setMessage('');setValue('')}}>Пройти ещё раз</button>
+      <button onClick={()=>{voice.stop();persist({...fresh(),run:Date.now()});start(false);showParts(false);setMessage('');setValue('')}}>Пройти ещё раз</button>
       {result.next&&<button className="primary" onClick={()=>navigate(url(result.next!))}>К следующему уроку</button>}
     </section>:<>
       <section className="card">
         <SourceLink key={source} source={source} lesson={l}/>
         {!started?<><p>Соломон Борисович · {total} {total===4?'шага':'шагов'} · в своём темпе</p>
-          <button className="primary" onClick={()=>{start(true);voice.enable(greeting+(solved?'Этот шаг уже решён. Продолжим?':prompt))}}>Начать с голосом</button>
-          <button onClick={()=>start(true)}>Читать без звука</button>
+          <button className="primary" onClick={()=>{persist(session);start(true);voice.enable(greeting+(solved?'Этот шаг уже решён. Продолжим?':prompt))}}>Начать с голосом</button>
+          <button onClick={()=>{persist(session);start(true)}}>Читать без звука</button>
           <p>Речь и микрофон работают только при локальной поддержке русского языка. Звук не записывается приложением.</p>
         </>:<>
           <div className="tools">
-            <button onClick={()=>{voice.stop();pause(!paused);if(paused)voice.say(solved?'Этот шаг решён.':prompt)}}>{paused?'Продолжить':'Пауза'}</button>
+            <button type="button" onClick={voice.listening?voice.stop:voice.listen}>{voice.listening?'Остановить микрофон':paused||solved?'Голосовая команда':'Ответить голосом'}</button>
+            <button onClick={()=>setPause(!paused)}>{paused?'Продолжить':'Пауза'}</button>
             <button onClick={voice.stop}>Стоп</button>
             {!paused&&<><button onClick={()=>voice.say(message||prompt,true)}>Повторить</button>
               <button onClick={()=>voice.enabled?voice.mute():voice.enable(prompt)}>{voice.enabled?'Без звука':'Включить голос'}</button></>}
             {bonus&&!solved&&<button onClick={()=>{voice.stop();pause(false);challenge(false)}}>К итогу</button>}
           </div>
+          <small>Нажми кнопку голосового ввода для одной фразы. «Повтори», «объясни иначе», «не понял», «дай подсказку», «пауза», «продолжим», «ответ…». Проверяй ответ кнопкой.</small>
           {paused?<p>Отдохни. Мы продолжим с этого же места.</p>:<>
             <span className="badge">{bonus?'★ 57 · дополнительно':(session.step+1)+' из '+total+' · '+(exam?'Проверочная':repair?'Разбор':stages[session.step])}</span>
             {theory&&worked&&intro&&<p>{intro}</p>}
@@ -131,17 +163,16 @@ export function Tutor({lesson:l}:{lesson:Lesson}){
             </ol>}
             <div className="feedback" aria-live="polite">{message||(solved?'Верно!':help?skill.again:'')}</div>
             {!solved?<form onSubmit={e=>{e.preventDefault();check()}}>
-              <input aria-label="Ответ" value={value} onChange={e=>setValue(e.target.value)} placeholder="Число или да / нет" autoComplete="off" maxLength={100}/>
+              <input aria-label="Ответ" value={value} onChange={e=>{voice.stop();setValue(e.target.value)}} placeholder="Число или да / нет" autoComplete="off" maxLength={100}/>
               <button type="submit" className="primary" disabled={!value.trim()||voice.listening}>Проверить</button>
-              <button type="button" onClick={voice.listening?voice.stop:voice.listen}>{voice.listening?'Остановить микрофон':'Ответить голосом'}</button>
               <button type="button" onClick={()=>support(true)}>Объясни иначе</button>
-              <div className="digits">{['1','2','3','4','5','6','7','8','9','0','Да','Нет','⌫','Стереть'].map(k=><button type="button" key={k} onClick={()=>setValue(v=>k==='Стереть'?'':k==='⌫'?v.slice(0,-1):k.length>1?k:(/^\d*$/.test(v)?v:'')+k)}>{k}</button>)}</div>
+              <div className="digits">{['1','2','3','4','5','6','7','8','9','0','Да','Нет','⌫','Стереть'].map(k=><button type="button" key={k} onClick={()=>{voice.stop();setValue(v=>k==='Стереть'?'':k==='⌫'?v.slice(0,-1):k.length>1?k:(/^\d*$/.test(v)?v:'')+k)}}>{k}</button>)}</div>
             </form>:<button className="primary" onClick={advance}>{bonus?'К итогу':session.step===total-1?'Подвести итог':theory?'К практике':'Дальше'}</button>}
             <small>Решай на доске. Для проверки введи итог без единиц или нажми кнопки стилусом. Рукопись остаётся черновиком.</small>
           </>}
         </>}
       </section>
-      {started&&<div hidden={paused}><Whiteboard paper={help?skill.board:theory||worked?lines:[q.text.length<46?q.text:'Нарисуй схему здесь']}/></div>}
+      {started&&<div hidden={paused}><Whiteboard scope={['lesson',l.n,session.run??0,bonus?'bonus':'work'].join('-')} paper={help?skill.board:theory||worked?lines:[q.text.length<46?q.text:'Нарисуй схему здесь']}/></div>}
     </>}
     {voice.status&&<p role="status" className="voice-status">{voice.status}</p>}
   </div>

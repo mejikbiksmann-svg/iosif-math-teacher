@@ -30,3 +30,5 @@
 .sketch>div{min-width:0}
 .sketch svg{max-width:100%}
 @media(prefers-reduced-motion:reduce){.sketch>div>div{animation:none}}
+
+.draft-note{font-size:14px;line-height:1.5;color:#405f54;margin:8px 2px}

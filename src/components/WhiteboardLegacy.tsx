@@ -1,4 +1,5 @@
-import { memo, useRef, useState } from 'react'
+import type { Sheet } from "./sheet"
+import { memo, useEffect, useRef, useState } from 'react'
 import { Hand, Brush, Circle, Eraser, ImagePlus, Minus, MousePointer2, MoveRight, RotateCcw, RotateCw, Ruler, Square, Trash2, Type } from 'lucide-react'
 
 type Point = { x: number; y: number }
@@ -20,7 +21,7 @@ type Shape = {
   fill?: string
 }
 type Tool = 'hand' | 'select' | 'pen' | 'eraser' | Exclude<ShapeKind, 'image'>
-type BoardState = { strokes: Stroke[]; shapes: Shape[] }
+export type BoardState = { strokes: Stroke[]; shapes: Shape[] }
 type RulerState = { visible: boolean; x: number; y: number; length: number; angle: number }
 type RulerInteraction =
   | { mode: 'move'; pointerId: number; start: Point; originX: number; originY: number }
@@ -74,7 +75,13 @@ const StrokePath = memo(function StrokePath({ stroke }: { stroke: Stroke }) {
   return <path d={pathFor(stroke.points)} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round" />
 })
 
-export function Whiteboard({paper}: {paper?:string[]}) {
+export function Whiteboard({paper,sheet}: {paper?:string[];sheet:Sheet}) {
+  const {current:initial,previous}=sheet.initial
+  const [saveError,setSaveError]=useState(!sheet.write)
+  const pending=useRef(false)
+  const before=useRef(previous)
+  const saver=useRef(0)
+  const saveDraft=useRef<()=>void>(()=>{})
   const svgRef = useRef<SVGSVGElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const drawingRef = useRef(false)
@@ -83,8 +90,8 @@ export function Whiteboard({paper}: {paper?:string[]}) {
   const pendingErasePointsRef = useRef<Point[]>([])
   const animationFrameRef = useRef<number | null>(null)
   const lastPointRef = useRef<Point | null>(null)
-  const strokesRef = useRef<Stroke[]>([])
-  const shapesRef = useRef<Shape[]>([])
+  const strokesRef = useRef<Stroke[]>(initial.strokes)
+  const shapesRef = useRef<Shape[]>(initial.shapes)
   const interactionRef = useRef<Interaction>(null)
   const rulerInteractionRef = useRef<RulerInteraction>(null)
   const rulerDrawRef = useRef<{ id: number; start: Point; edgeOffset: number } | null>(null)
@@ -101,11 +108,11 @@ export function Whiteboard({paper}: {paper?:string[]}) {
   const [color, setColor] = useState('#202124')
   const [width, setWidth] = useState(4)
   const [stickyFill, setStickyFill] = useState('#fff3a8')
-  const [strokes, setStrokes] = useState<Stroke[]>([])
-  const [shapes, setShapes] = useState<Shape[]>([])
+  const [strokes, setStrokes] = useState<Stroke[]>(initial.strokes)
+  const [shapes, setShapes] = useState<Shape[]>(initial.shapes)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [editingStickyId, setEditingStickyId] = useState<number | null>(null)
-  const [undoStack, setUndoStack] = useState<BoardState[]>([])
+  const [undoStack, setUndoStack] = useState<BoardState[]>(previous?[previous]:[])
   const [redoStack, setRedoStack] = useState<BoardState[]>([])
   const [ruler, setRuler] = useState<RulerState>({ visible: false, x: 650, y: 330, length: 520, angle: 0 })
   const [rulerDrawEnabled, setRulerDrawEnabled] = useState(false)
@@ -118,17 +125,45 @@ export function Whiteboard({paper}: {paper?:string[]}) {
   const canRedo = redoStack.length > 0
 
   function setStrokeState(next: Stroke[] | ((current: Stroke[]) => Stroke[])) {
+    pending.current=true
     strokesRef.current=typeof next==='function'?next(strokesRef.current):next
     setStrokes(strokesRef.current)
   }
 
   function setShapeState(next: Shape[] | ((current: Shape[]) => Shape[])) {
+    pending.current=true
     shapesRef.current=typeof next==='function'?next(shapesRef.current):next
     setShapes(shapesRef.current)
   }
 
   function currentBoard(): BoardState { return { strokes: strokesRef.current, shapes: shapesRef.current } }
-  function snapshot() { const prior=currentBoard(); setUndoStack(stack => [...stack.slice(-79), prior]); setRedoStack([]) }
+  function snapshot() { const prior=currentBoard(); before.current=prior; setUndoStack(stack => [...stack.slice(-79), prior]); setRedoStack([]) }
+
+  useEffect(()=>{
+    function flush(){
+      if(!pending.current||!sheet.write)return
+      pending.current=false
+      const sequence=++saver.current
+      sheet.write({current:{strokes:strokesRef.current,shapes:shapesRef.current}, previous:before.current})
+        .then(()=>{if(saver.current===sequence)setSaveError(false)})
+        .catch(()=>{if(saver.current===sequence){setSaveError(true);pending.current=true}})
+    }
+    saveDraft.current=flush
+    const hide=()=>{if(document.hidden)flush()}
+    document.addEventListener('visibilitychange',hide)
+    window.addEventListener('pagehide',flush)
+    return ()=>{
+      flush()
+      document.removeEventListener('visibilitychange',hide)
+      window.removeEventListener('pagehide',flush)
+    }
+  },[sheet])
+  useEffect(()=>{
+    if(!pending.current||drawingRef.current||interactionRef.current||movingInk.current)return
+    if(editingStickyId===null){saveDraft.current();return}
+    const id=window.setTimeout(()=>saveDraft.current(),250)
+    return ()=>window.clearTimeout(id)
+  },[strokes,shapes,editingStickyId])
 
   function pointFromClient(clientX: number, clientY: number): Point {
     const svg = svgRef.current
@@ -605,6 +640,7 @@ export function Whiteboard({paper}: {paper?:string[]}) {
   function endDrawing(event: React.PointerEvent<SVGSVGElement>) {
     movingInk.current=null
     if (animationFrameRef.current != null) { cancelAnimationFrame(animationFrameRef.current); animationFrameRef.current = null; flushScheduledWork() }
+    saveDraft.current()
     drawingRef.current = false; activeStrokeIdRef.current = null; pendingPointsRef.current = []; pendingErasePointsRef.current = []; lastPointRef.current = null; interactionRef.current = null; rulerInteractionRef.current = null; rulerDrawRef.current = null; protractorInteractionRef.current = null; protractorDrawRef.current = null; compassInteractionRef.current = null; setSnapGuides({ x: null, y: null })
     try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* capture may already be released */ }
   }
@@ -694,12 +730,12 @@ export function Whiteboard({paper}: {paper?:string[]}) {
   function undo() {
     if (!canUndo) return
     const previous = undoStack[undoStack.length - 1]
-    const prior=currentBoard(); setRedoStack(stack => [...stack, prior]); setStrokeState(previous.strokes); setShapeState(previous.shapes); setSelectedId(null); setUndoStack(stack => stack.slice(0, -1))
+    const prior=currentBoard(); before.current=prior; setRedoStack(stack => [...stack, prior]); setStrokeState(previous.strokes); setShapeState(previous.shapes); setSelectedId(null); setUndoStack(stack => stack.slice(0, -1))
   }
   function redo() {
     if (!canRedo) return
     const next = redoStack[redoStack.length - 1]
-    const prior=currentBoard(); setUndoStack(stack => [...stack, prior]); setStrokeState(next.strokes); setShapeState(next.shapes); setSelectedId(null); setRedoStack(stack => stack.slice(0, -1))
+    const prior=currentBoard(); before.current=prior; setUndoStack(stack => [...stack, prior]); setStrokeState(next.strokes); setShapeState(next.shapes); setSelectedId(null); setRedoStack(stack => stack.slice(0, -1))
   }
   function clearBoard() { if (!strokesRef.current.length && !shapesRef.current.length) return; snapshot(); setStrokeState([]); setShapeState([]); setSelectedId(null); setEditingStickyId(null) }
   function deleteSelected() { if (selectedId == null) return; snapshot(); setStrokeState(current=>current.filter(s=>s.id!==selectedId)); setShapeState(current => current.filter(shape => shape.id !== selectedId)); setSelectedId(null); setEditingStickyId(null) }
@@ -746,6 +782,11 @@ export function Whiteboard({paper}: {paper?:string[]}) {
   }
 
   return <div style={{ position: 'relative' }} onDragOver={event => event.preventDefault()} onDrop={handleDrop} onPaste={handlePaste} tabIndex={0}>
+    <div className="draft-note" aria-live="polite">
+      {saveError?'Не удалось сохранить доску. Не закрывай страницу, если записи нужны.':
+        (sheet.recovered?'Открыта запасная копия. ':previous?'Доска восстановлена. Кнопка «Отменить» вернёт предыдущее состояние. ':'')+
+        'Рисунки и заметки сохраняются в этом браузере. Вставленные картинки останутся только до ухода со страницы.'}
+    </div>
     <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageInput} style={{ display: 'none' }} />
     <div style={{ position: 'relative', minHeight: 560, border: '1px solid #e6e8ec', borderRadius: 22, overflow: 'hidden', background: '#f8f9fb', boxShadow: '0 18px 40px rgba(38, 43, 52, .08)' }}>
       <div style={{ position: 'absolute', zIndex: 3, top: 14, left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 6, maxWidth: 'calc(100% - 28px)', overflowX: 'auto', overflowY: 'hidden', padding: 8, borderRadius: 16, background: 'rgba(255,255,255,.96)', border: '1px solid #e7e9ee', boxShadow: '0 10px 28px rgba(34, 40, 49, .12)', backdropFilter: 'blur(10px)', WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}>

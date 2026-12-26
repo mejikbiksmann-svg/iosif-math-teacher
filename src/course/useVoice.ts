@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { localDialogue, type Intent, type LessonDialogue, type Turn } from './dialogue'
+
 type Recognition = {
   processLocally?:boolean; lang:string; start():void; abort():void
   onresult:(event:{results:{transcript:string}[][]})=>void
@@ -14,16 +16,20 @@ function spoken(value:string){
   return value.replace(/[+−×:=>∙<∈→≤∩∪□]/g,x=>' '+(words[x]??'умножить на')+' ').replace(/[{}]/g,' ').replace(/км(?=\s|$|[.,?])/g,'километров').replace(/(\d)\s*см(?=\s|[.,?]|$)/g,'$1 сантиметров').replace(/(\d)\s*м(?=\s|[.,?]|$)/g,'$1 метров').replace(/(\d)\s*ч(?=\s|[.,?]|$)/g,'$1 часов').replace(/(\d)\s*мин(?=\s|[.,?]|$)/g,'$1 минут').replace(/(\d)\s*кг(?=\s|[.,?]|$)/g,'$1 килограммов')
 }
 
-export function useVoice(onAnswer:(v:string)=>void){
+export function useVoice(step:Turn['step'],onIntent:(intent:Intent)=>string|void,
+  dialogue:LessonDialogue=localDialogue){
   const [enabled,setEnabled]=useState(false)
   const [status,setStatus]=useState('')
   const [listening,setListening]=useState(false)
   const mic=useRef<Recognition|null>(null)
   const serial=useRef(0)
+  const turn=useRef<AbortController|null>(null)
   function stop(){
     ++serial.current
+    turn.current?.abort();turn.current=null
     const active=mic.current; mic.current=null
-    active?.abort();window.speechSynthesis?.cancel()
+    try{active?.abort()}catch{ /* engine already stopped */ }
+    window.speechSynthesis?.cancel()
     setListening(false);setStatus('')
   }
   useEffect(()=>{
@@ -57,10 +63,21 @@ export function useVoice(onAnswer:(v:string)=>void){
       if(!r.processLocally){setStatus(fallback);return}
       r.lang='ru-RU'
       mic.current=r
-      r.onresult=e=>{
+      r.onresult=async e=>{
         if(mic.current!==r)return
-        const value=e.results[0][0].transcript
-        stop();onAnswer(value);setStatus('Проверь, что я услышал, затем нажми «Проверить».')
+        const text=e.results[0]?.[0]?.transcript??''
+        stop()
+        const request=new AbortController()
+        turn.current=request
+        try{
+          const intent=await dialogue.interpret({text,step},request.signal)
+          if(request.signal.aborted)return
+          turn.current=null
+          const notice=onIntent(intent)
+          if(notice)setStatus(notice)
+        }catch{
+          if(!request.signal.aborted)setStatus('Не удалось разобрать фразу. Можно воспользоваться кнопками.')
+        }
       }
       r.onerror=e=>{
         if(mic.current!==r)return
@@ -68,7 +85,7 @@ export function useVoice(onAnswer:(v:string)=>void){
         setStatus(e.error==='not-allowed'?'Микрофон закрыт. Можно продолжить без него.':fallback)
       }
       r.onend=()=>{if(mic.current===r){mic.current=null;setListening(false);setStatus('Можно повторить или написать ответ.')}}
-      setListening(true);setStatus('Слушаю один ответ…');r.start()
+      setListening(true);setStatus('Слушаю одну фразу…');r.start()
     } catch {stop();setStatus(fallback)}
   }
   return {say,stop,listen,listening,status,enabled,
