@@ -12,7 +12,10 @@ for (const subject of ['mathematics', 'english', 'russian']) {
   for (let i = 1; i <= 4; i++) routes.push(`lessons/${subject}-lesson-${i}`)
   for (let i = 1; i <= 2; i++) routes.push(`homework/${subject}-homework-${i}`, `tests/${subject}-assessment-${i}`)
 }
+for(let i=1;i<=136;i++) routes.push("lessons/g3-"+i)
 for (const route of routes.slice(9)) {
   await mkdir(`dist/${route}`, { recursive: true })
   await copyFile('dist/index.html', `dist/${route}/index.html`)
 }
+
+await copyFile('node_modules/pdfjs-dist/LICENSE', 'dist/PDFjs-LICENSE.txt')
