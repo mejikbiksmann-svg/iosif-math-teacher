@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Award, BarChart3, BookOpen, CalendarDays, CheckSquare, ChevronRight, ClipboardList, Home, Menu, PenTool, X } from 'lucide-react'
 import { achievements, assessments, boards, homework, lessons, library, progress, subjectLabels, teachers } from './data/mock/dashboardData'
+import { MathPage } from './course/MathPage'
 import { Whiteboard } from './components/Whiteboard'
 import { useSubject } from './context/SubjectContext'
 import { currentRoute, navigate, routePath } from './navigation/router'
@@ -70,9 +71,10 @@ function list(items: string[]) { return <ul>{items.map(x => <li key={x}>{x}</li>
 function formatDate(value: string) { return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(new Date(`${value}T12:00`)) }
 
 function App() {
+  const {selectedSubject}=useSubject()
   const [route, setRoute] = useState(currentRoute)
-  useEffect(() => { const update = () => setRoute(currentRoute()); window.addEventListener('popstate', update); return () => window.removeEventListener('popstate', update) }, [])
+  useEffect(() => { const update = () => {setRoute(currentRoute()); window.scrollTo(0,0)}; window.addEventListener('popstate', update); return () => window.removeEventListener('popstate', update) }, [])
   const page = useMemo(() => { const parts = route.split('/').filter(Boolean); if (route === '/' || route === '/dashboard') return <Dashboard />; if (route === '/lessons/month') return <LessonsPage monthly />; if (parts[0] === 'lessons' && parts[1]) return <LessonDetail id={parts[1]} />; if (route === '/lessons') return <LessonsPage />; if (parts[0] === 'homework') return <HomeworkPage id={parts[1]} />; if (parts[0] === 'tests') return <TestsPage id={parts[1]} />; if (route === '/results') return <ResultsPage />; if (route === '/board') return <BoardPage />; if (route === '/library') return <LibraryPage />; if (route === '/achievements') return <AchievementsPage />; return <NotFound /> }, [route])
-  return <Layout route={route}>{page}</Layout>
+  return <Layout route={route}>{selectedSubject==='mathematics'&&route!=='/board'?<MathPage key={route} route={route}/>:page}</Layout>
 }
 export default App

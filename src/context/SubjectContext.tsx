@@ -6,8 +6,14 @@ interface SubjectContextValue { state: AppState; selectedSubject: SubjectId; set
 const SubjectContext = createContext<SubjectContextValue | null>(null)
 
 export function SubjectProvider({ children }: { children: ReactNode }) {
-  const [selectedSubject, setSelectedSubject] = useState<SubjectId>(() => (localStorage.getItem('selectedSubject') as SubjectId) || 'mathematics')
-  const select = (subject: SubjectId) => { localStorage.setItem('selectedSubject', subject); setSelectedSubject(subject) }
+  const [selectedSubject, setSelectedSubject] = useState<SubjectId>(() => {
+    try {
+      if(window.location.pathname.includes('/lessons/g3-'))return 'mathematics'
+      const saved=localStorage.getItem('selectedSubject')
+      return saved==='english'||saved==='russian'?saved:'mathematics'
+    }catch{return 'mathematics'}
+  })
+  const select = (subject: SubjectId) => { try{localStorage.setItem('selectedSubject', subject)}catch{/* session only */} setSelectedSubject(subject) }
   const state = useMemo<AppState>(() => ({ selectedSubject, currentRoute: window.location.pathname, activeTeacher: teachers[selectedSubject] }), [selectedSubject])
   return <SubjectContext.Provider value={{ state, selectedSubject, setSelectedSubject: select }}>{children}</SubjectContext.Provider>
 }

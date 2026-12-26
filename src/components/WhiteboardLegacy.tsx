@@ -1,5 +1,5 @@
 import { memo, useRef, useState } from 'react'
-import { Brush, Circle, Eraser, ImagePlus, Minus, MousePointer2, MoveRight, RotateCcw, RotateCw, Ruler, Square, Trash2, Type } from 'lucide-react'
+import { Hand, Brush, Circle, Eraser, ImagePlus, Minus, MousePointer2, MoveRight, RotateCcw, RotateCw, Ruler, Square, Trash2, Type } from 'lucide-react'
 
 type Point = { x: number; y: number }
 type Stroke = { id: number; points: Point[]; color: string; width: number }
@@ -19,7 +19,7 @@ type Shape = {
   aspectRatio?: number
   fill?: string
 }
-type Tool = 'select' | 'pen' | 'eraser' | Exclude<ShapeKind, 'image'>
+type Tool = 'hand' | 'select' | 'pen' | 'eraser' | Exclude<ShapeKind, 'image'>
 type BoardState = { strokes: Stroke[]; shapes: Shape[] }
 type RulerState = { visible: boolean; x: number; y: number; length: number; angle: number }
 type RulerInteraction =
@@ -74,14 +74,7 @@ const StrokePath = memo(function StrokePath({ stroke }: { stroke: Stroke }) {
   return <path d={pathFor(stroke.points)} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round" />
 })
 
-function cloneBoard(state: BoardState): BoardState {
-  return {
-    strokes: state.strokes.map(stroke => ({ ...stroke, points: stroke.points.map(point => ({ ...point })) })),
-    shapes: state.shapes.map(shape => ({ ...shape })),
-  }
-}
-
-export function Whiteboard() {
+export function Whiteboard({paper}: {paper?:string[]}) {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const drawingRef = useRef(false)
@@ -98,7 +91,11 @@ export function Whiteboard() {
   const protractorInteractionRef = useRef<ProtractorInteraction>(null)
   const protractorDrawRef = useRef<{ id: number } | null>(null)
   const compassInteractionRef = useRef<CompassInteraction>(null)
-  const fingerScrollRef = useRef<{ pointerId: number; lastClientY: number } | null>(null)
+  const movingInk = useRef<{stroke:Stroke,start:Point}|null>(null)
+  function cameraCenter(){
+    const view=svgRef.current!.viewBox.baseVal
+    return {x:view.x+view.width/2,y:view.y+view.height/2}
+  }
 
   const [tool, setTool] = useState<Tool>('pen')
   const [color, setColor] = useState('#202124')
@@ -121,23 +118,17 @@ export function Whiteboard() {
   const canRedo = redoStack.length > 0
 
   function setStrokeState(next: Stroke[] | ((current: Stroke[]) => Stroke[])) {
-    setStrokes(current => {
-      const value = typeof next === 'function' ? next(current) : next
-      strokesRef.current = value
-      return value
-    })
+    strokesRef.current=typeof next==='function'?next(strokesRef.current):next
+    setStrokes(strokesRef.current)
   }
 
   function setShapeState(next: Shape[] | ((current: Shape[]) => Shape[])) {
-    setShapes(current => {
-      const value = typeof next === 'function' ? next(current) : next
-      shapesRef.current = value
-      return value
-    })
+    shapesRef.current=typeof next==='function'?next(shapesRef.current):next
+    setShapes(shapesRef.current)
   }
 
   function currentBoard(): BoardState { return { strokes: strokesRef.current, shapes: shapesRef.current } }
-  function snapshot() { setUndoStack(stack => [...stack, cloneBoard(currentBoard())]); setRedoStack([]) }
+  function snapshot() { const prior=currentBoard(); setUndoStack(stack => [...stack.slice(-79), prior]); setRedoStack([]) }
 
   function pointFromClient(clientX: number, clientY: number): Point {
     const svg = svgRef.current
@@ -240,22 +231,6 @@ export function Whiteboard() {
     const y = bestY ? nextY + bestY.target - bestY.anchor : nextY
     setSnapGuides({ x: bestX?.target ?? null, y: bestY?.target ?? null })
     return { x, y }
-  }
-
-  function isStylusLike(event: React.PointerEvent<SVGSVGElement>) {
-    if (event.pointerType === 'pen') return true
-    if (event.pointerType !== 'touch') return false
-
-    const hasPenTilt = Math.abs(event.tiltX) > 0 || Math.abs(event.tiltY) > 0
-    const pressureLooksLikePen = event.pressure > 0 && Math.abs(event.pressure - 0.5) > 0.08
-    const nativeEvent = event.nativeEvent as PointerEvent
-    const hasPenOnlySignal = Math.abs(nativeEvent.tangentialPressure || 0) > 0 || (nativeEvent.twist || 0) !== 0
-
-    return hasPenTilt || pressureLooksLikePen || hasPenOnlySignal
-  }
-
-  function isFingerTouch(event: React.PointerEvent<SVGSVGElement>) {
-    return event.pointerType === 'touch' && !isStylusLike(event)
   }
 
   function strokeTouchesEraser(stroke: Stroke, point: Point, radiusSq: number) {
@@ -366,10 +341,10 @@ export function Whiteboard() {
       let w = Math.min(maxW, image.naturalWidth || maxW)
       let h = w / ratio
       if (h > maxH) { h = maxH; w = h * ratio }
-      const center = preferredPoint ?? { x: 600, y: 325 }
+      const center = preferredPoint ?? cameraCenter()
       const shape: Shape = {
         id: Date.now() + Math.random(), kind: 'image', src, aspectRatio: ratio,
-        x: Math.max(10, center.x - w / 2), y: Math.max(10, center.y - h / 2),
+        x: center.x - w / 2, y: center.y - h / 2,
         w, h, rotation: 0, color: '#4f6df5', width: 2,
       }
       setShapeState(current => [...current, shape])
@@ -417,14 +392,9 @@ export function Whiteboard() {
       event.preventDefault()
       return
     }
-    if (tool === 'pen' && isFingerTouch(event)) {
-      event.preventDefault()
-      fingerScrollRef.current = { pointerId: event.pointerId, lastClientY: event.clientY }
-      event.currentTarget.setPointerCapture(event.pointerId)
-      return
-    }
     event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
+    if(tool==='hand')return
+    if(tool!=='select'){setEditingStickyId(null);setSelectedId(null)}
     const point = pointFromEvent(event)
     if (compass.visible && compassDrawEnabled && tool === 'pen') {
       event.preventDefault()
@@ -473,14 +443,20 @@ export function Whiteboard() {
       setStrokeState([...strokesRef.current, { id, points: [rulerSnap.point, rulerSnap.point], color, width }])
       return
     }
-    if (tool === 'select') { setEditingStickyId(null); setSelectedId(null); interactionRef.current = null; return }
+    if (tool === 'select') {
+      setEditingStickyId(null)
+      const ink=[...strokesRef.current].reverse().find(stroke=>strokeTouchesEraser(stroke,point,(stroke.width/2+8)**2))
+      setSelectedId(ink?.id??null)
+      if(ink){snapshot();movingInk.current={stroke:ink,start:point}}
+      return
+    }
     if (tool === 'text') {
       const value = window.prompt('Введите текст')
       if (!value) return
       snapshot()
       const shape = makeShape('text', point)
       shape.text = value; shape.w = Math.max(120, value.length * 18); shape.h = 42
-      setShapeState(current => [...current, shape]); setSelectedId(shape.id); setEditingStickyId(shape.id); setTool('select'); return
+      setShapeState(current => [...current, shape]); setSelectedId(shape.id); setTool('select'); return
     }
     if (tool === 'sticky') {
       snapshot()
@@ -490,7 +466,7 @@ export function Whiteboard() {
       shape.h = 120
       shape.color = '#3f3a2b'
       shape.fill = stickyFill
-      setShapeState(current => [...current, shape]); setSelectedId(shape.id); setTool('select'); return
+      setShapeState(current => [...current, shape]); setSelectedId(shape.id); setEditingStickyId(shape.id); setTool('select'); return
     }
     if (tool === 'line' || tool === 'arrow' || tool === 'rect' || tool === 'ellipse') {
       snapshot()
@@ -510,15 +486,6 @@ export function Whiteboard() {
   }
 
   function handlePointerMove(event: React.PointerEvent<SVGSVGElement>) {
-    const fingerScroll = fingerScrollRef.current
-    if (fingerScroll && fingerScroll.pointerId === event.pointerId) {
-      event.preventDefault()
-      const deltaY = fingerScroll.lastClientY - event.clientY
-      if (deltaY !== 0) window.scrollBy(0, deltaY)
-      fingerScrollRef.current = { pointerId: event.pointerId, lastClientY: event.clientY }
-      return
-    }
-
     const point = pointFromEvent(event)
 
     const compassInteraction = compassInteractionRef.current
@@ -587,11 +554,17 @@ export function Whiteboard() {
       return
     }
 
+    const ink=movingInk.current
+    if(ink){
+      const points=ink.stroke.points.map(p=>({x:p.x+point.x-ink.start.x,y:p.y+point.y-ink.start.y}))
+      setStrokeState(current=>current.map(s=>s.id===ink.stroke.id?{...s,points}:s))
+      return
+    }
     const interaction = interactionRef.current
     if (interaction) {
       event.preventDefault()
       if (interaction.mode === 'draw-shape') {
-        setShapeState(current => current.map(shape => shape.id === interaction.id ? { ...shape, x: Math.min(interaction.start.x, point.x), y: Math.min(interaction.start.y, point.y), w: Math.max(1, Math.abs(point.x - interaction.start.x)), h: Math.max(1, Math.abs(point.y - interaction.start.y)) } : shape))
+        setShapeState(current => current.map(shape => shape.id !== interaction.id ? shape : (shape.kind==='line'||shape.kind==='arrow') ? {...shape,x:(interaction.start.x+point.x-Math.hypot(point.x-interaction.start.x,point.y-interaction.start.y))/2,y:(interaction.start.y+point.y)/2,w:Math.hypot(point.x-interaction.start.x,point.y-interaction.start.y),h:0,rotation:Math.atan2(point.y-interaction.start.y,point.x-interaction.start.x)*180/Math.PI} : { ...shape, x: Math.min(interaction.start.x, point.x), y: Math.min(interaction.start.y, point.y), w: Math.max(1, Math.abs(point.x - interaction.start.x)), h: Math.max(1, Math.abs(point.y - interaction.start.y)) }))
       } else if (interaction.mode === 'move') {
         const dx = point.x - interaction.start.x; const dy = point.y - interaction.start.y
         const movingShape = shapesRef.current.find(shape => shape.id === interaction.id)
@@ -614,7 +587,7 @@ export function Whiteboard() {
     if (!drawingRef.current) return
     event.preventDefault()
     const nativeEvent = event.nativeEvent
-    const coalesced = typeof nativeEvent.getCoalescedEvents === 'function' ? nativeEvent.getCoalescedEvents() : [nativeEvent]
+    const batch=nativeEvent.getCoalescedEvents?.(); const coalesced=batch?.length?batch:[nativeEvent]
     if (tool === 'eraser') {
       for (const item of coalesced) queueErasePoint(pointFromClient(item.clientX, item.clientY))
       scheduleFlush(); return
@@ -630,11 +603,7 @@ export function Whiteboard() {
   }
 
   function endDrawing(event: React.PointerEvent<SVGSVGElement>) {
-    if (fingerScrollRef.current?.pointerId === event.pointerId) {
-      fingerScrollRef.current = null
-      try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* capture may already be released */ }
-      return
-    }
+    movingInk.current=null
     if (animationFrameRef.current != null) { cancelAnimationFrame(animationFrameRef.current); animationFrameRef.current = null; flushScheduledWork() }
     drawingRef.current = false; activeStrokeIdRef.current = null; pendingPointsRef.current = []; pendingErasePointsRef.current = []; lastPointRef.current = null; interactionRef.current = null; rulerInteractionRef.current = null; rulerDrawRef.current = null; protractorInteractionRef.current = null; protractorDrawRef.current = null; compassInteractionRef.current = null; setSnapGuides({ x: null, y: null })
     try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* capture may already be released */ }
@@ -725,15 +694,15 @@ export function Whiteboard() {
   function undo() {
     if (!canUndo) return
     const previous = undoStack[undoStack.length - 1]
-    setRedoStack(stack => [...stack, cloneBoard(currentBoard())]); setStrokeState(previous.strokes); setShapeState(previous.shapes); setSelectedId(null); setUndoStack(stack => stack.slice(0, -1))
+    const prior=currentBoard(); setRedoStack(stack => [...stack, prior]); setStrokeState(previous.strokes); setShapeState(previous.shapes); setSelectedId(null); setUndoStack(stack => stack.slice(0, -1))
   }
   function redo() {
     if (!canRedo) return
     const next = redoStack[redoStack.length - 1]
-    setUndoStack(stack => [...stack, cloneBoard(currentBoard())]); setStrokeState(next.strokes); setShapeState(next.shapes); setSelectedId(null); setRedoStack(stack => stack.slice(0, -1))
+    const prior=currentBoard(); setUndoStack(stack => [...stack, prior]); setStrokeState(next.strokes); setShapeState(next.shapes); setSelectedId(null); setRedoStack(stack => stack.slice(0, -1))
   }
   function clearBoard() { if (!strokesRef.current.length && !shapesRef.current.length) return; snapshot(); setStrokeState([]); setShapeState([]); setSelectedId(null); setEditingStickyId(null) }
-  function deleteSelected() { if (selectedId == null) return; snapshot(); setShapeState(current => current.filter(shape => shape.id !== selectedId)); setSelectedId(null); setEditingStickyId(null) }
+  function deleteSelected() { if (selectedId == null) return; snapshot(); setStrokeState(current=>current.filter(s=>s.id!==selectedId)); setShapeState(current => current.filter(shape => shape.id !== selectedId)); setSelectedId(null); setEditingStickyId(null) }
 
   const toolButton = (active = false): React.CSSProperties => ({ width: 44, height: 44, flex: '0 0 44px', border: 0, borderRadius: 12, display: 'grid', placeItems: 'center', background: active ? '#eef0ff' : 'transparent', color: active ? '#4f6df5' : '#525866', cursor: 'pointer' })
 
@@ -742,18 +711,18 @@ export function Whiteboard() {
     const cx = shape.x + shape.w / 2; const cy = shape.y + shape.h / 2
     const transform = `rotate(${shape.rotation} ${cx} ${cy})`
     const common = { stroke: shape.color, strokeWidth: shape.width, fill: 'transparent', strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const }
-    return <g key={shape.id} transform={transform} onPointerDown={event => { if (shape.kind === 'sticky' && editingStickyId === shape.id) return; beginMove(event, shape) }} onDoubleClick={event => { if (shape.kind === 'sticky') { event.stopPropagation(); setSelectedId(shape.id); setEditingStickyId(shape.id) } }} style={{ cursor: tool === 'select' ? 'move' : 'default' }}>
+    return <g key={shape.id} transform={transform} onPointerDown={event => { if (shape.kind === 'sticky' && editingStickyId === shape.id) return; beginMove(event, shape) }} onDoubleClick={event => { if (shape.kind === 'sticky') { event.stopPropagation(); snapshot(); setSelectedId(shape.id); setEditingStickyId(shape.id) } }} style={{ cursor: tool === 'select' ? 'move' : 'default' }}>
       {shape.kind === 'rect' && <rect x={shape.x} y={shape.y} width={shape.w} height={shape.h} rx={8} {...common} />}
       {shape.kind === 'ellipse' && <ellipse cx={cx} cy={cy} rx={shape.w / 2} ry={shape.h / 2} {...common} />}
       {shape.kind === 'line' && <line x1={shape.x} y1={shape.y} x2={shape.x + shape.w} y2={shape.y + shape.h} {...common} />}
-      {shape.kind === 'arrow' && <><line x1={shape.x} y1={shape.y} x2={shape.x + shape.w} y2={shape.y + shape.h} {...common} /><path d={`M ${shape.x + shape.w} ${shape.y + shape.h} l -18 -8 m 18 8 l -8 -18`} {...common} /></>}
+      {shape.kind === 'arrow' && <><line x1={shape.x} y1={shape.y} x2={shape.x + shape.w} y2={shape.y + shape.h} {...common} /><path d={`M ${shape.x + shape.w} ${shape.y + shape.h} l -18 -8 m 18 8 l -18 8`} {...common} /></>}
       {shape.kind === 'text' && <text x={shape.x} y={shape.y + Math.min(shape.h, 34)} fill={shape.color} fontSize={30} fontFamily="Inter, system-ui, sans-serif" stroke="none">{shape.text}</text>}
       {shape.kind === 'sticky' && <>
         <rect x={shape.x} y={shape.y} width={shape.w} height={shape.h} rx={8} fill={shape.fill ?? '#fff3a8'} stroke="rgba(87, 77, 42, .18)" strokeWidth={1.5} />
         <foreignObject x={shape.x + 10} y={shape.y + 10} width={Math.max(1, shape.w - 20)} height={Math.max(1, shape.h - 20)}>
           {editingStickyId === shape.id ? <textarea
             autoFocus
-            aria-label="Текст стикера"
+            aria-label="Текст стикера" onBlur={()=>setEditingStickyId(null)}
             value={shape.text ?? ''}
             placeholder="Напиши здесь…"
             onPointerDown={event => { event.stopPropagation(); setSelectedId(shape.id) }}
@@ -780,18 +749,19 @@ export function Whiteboard() {
     <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageInput} style={{ display: 'none' }} />
     <div style={{ position: 'relative', minHeight: 560, border: '1px solid #e6e8ec', borderRadius: 22, overflow: 'hidden', background: '#f8f9fb', boxShadow: '0 18px 40px rgba(38, 43, 52, .08)' }}>
       <div style={{ position: 'absolute', zIndex: 3, top: 14, left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 6, maxWidth: 'calc(100% - 28px)', overflowX: 'auto', overflowY: 'hidden', padding: 8, borderRadius: 16, background: 'rgba(255,255,255,.96)', border: '1px solid #e7e9ee', boxShadow: '0 10px 28px rgba(34, 40, 49, .12)', backdropFilter: 'blur(10px)', WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}>
+        <button title="Рука" aria-label="Рука" aria-pressed={tool==='hand'} style={toolButton(tool==='hand')} onClick={()=>setTool('hand')}><Hand size={21}/></button>
         <button title="Выделение" aria-label="Выделение" style={toolButton(tool === 'select')} onClick={() => setTool('select')}><MousePointer2 size={21} /></button>
         <button title={ruler.visible ? 'Рисовать по линейке' : protractor.visible ? 'Рисовать по транспортиру' : compass.visible ? 'Начертить окружность циркулем' : 'Стилус'} aria-label="Стилус" style={toolButton(tool === 'pen' && ((!ruler.visible || rulerDrawEnabled) && (!protractor.visible || protractorDrawEnabled) && (!compass.visible || compassDrawEnabled)))} onClick={() => { setTool('pen'); if (ruler.visible) setRulerDrawEnabled(true); if (protractor.visible) setProtractorDrawEnabled(true); if (compass.visible) setCompassDrawEnabled(true) }}><Brush size={21} /></button>
         <button title="Ластик" aria-label="Ластик" style={toolButton(tool === 'eraser')} onClick={() => { setEditingStickyId(null); setSelectedId(null); setTool('eraser') }}><Eraser size={21} /></button>
-        <button title="Линейка" aria-label="Линейка" aria-pressed={ruler.visible} style={toolButton(ruler.visible)} onClick={() => { setRulerDrawEnabled(false); setProtractorDrawEnabled(false); setProtractor(current => ({ ...current, visible: false })); setRuler(current => ({ ...current, visible: !current.visible })) }}><Ruler size={21} /></button>
-        <button title="Транспортир" aria-label="Транспортир" aria-pressed={protractor.visible} style={toolButton(protractor.visible)} onClick={() => { setProtractorDrawEnabled(false); setRulerDrawEnabled(false); setRuler(current => ({ ...current, visible: false })); setProtractor(current => ({ ...current, visible: !current.visible })) }}>
+        <button title="Линейка" aria-label="Линейка" aria-pressed={ruler.visible} style={toolButton(ruler.visible)} onClick={() => { setCompass(c=>({...c,visible:false})); setRulerDrawEnabled(false); setProtractorDrawEnabled(false); setProtractor(current => ({ ...current, visible: false })); setRuler(current => ({ ...current, ...cameraCenter(), visible: !current.visible })) }}><Ruler size={21} /></button>
+        <button title="Транспортир" aria-label="Транспортир" aria-pressed={protractor.visible} style={toolButton(protractor.visible)} onClick={() => { setCompass(c=>({...c,visible:false})); setProtractorDrawEnabled(false); setRulerDrawEnabled(false); setRuler(current => ({ ...current, visible: false })); setProtractor(current => ({ ...current, ...cameraCenter(), visible: !current.visible })) }}>
           <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M3 17a9 9 0 0 1 18 0H3Z" />
             <path d="M12 17V8" />
             <path d="M7.5 15.5l-1.5-2.2M16.5 15.5l1.5-2.2M9.7 12.8l-1-2.5M14.3 12.8l1-2.5" />
           </svg>
         </button>
-        <button title="Циркуль" aria-label="Циркуль" aria-pressed={compass.visible} style={toolButton(compass.visible)} onClick={() => { setCompassDrawEnabled(false); setRulerDrawEnabled(false); setProtractorDrawEnabled(false); setRuler(current => ({ ...current, visible: false })); setProtractor(current => ({ ...current, visible: false })); setCompass(current => ({ ...current, visible: !current.visible })) }}>
+        <button title="Циркуль" aria-label="Циркуль" aria-pressed={compass.visible} style={toolButton(compass.visible)} onClick={() => { setCompassDrawEnabled(false); setCompass(c=>({...c,visible:false})); setRulerDrawEnabled(false); setProtractorDrawEnabled(false); setRuler(current => ({ ...current, visible: false })); setProtractor(current => ({ ...current, visible: false })); setCompass(current => ({ ...current, ...cameraCenter(), visible: !current.visible })) }}>
           <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="4.5" r="2" />
             <path d="M11 6.2L6.5 20M13 6.2L17.5 20M9.6 10h4.8" />
@@ -816,8 +786,11 @@ export function Whiteboard() {
         <button title={selectedId == null ? 'Очистить доску' : 'Удалить выбранное'} aria-label={selectedId == null ? 'Очистить доску' : 'Удалить выбранное'} style={{ ...toolButton(), color: '#d04f4f' }} onClick={selectedId == null ? clearBoard : deleteSelected}><Trash2 size={20} /></button>
       </div>
 
-      <svg ref={svgRef} viewBox="0 0 1200 650" preserveAspectRatio="none" width="100%" style={{ display: 'block', height: 'min(72vh, 680px)', minHeight: 560, touchAction: 'none', cursor: tool === 'eraser' ? 'cell' : tool === 'select' ? 'default' : 'crosshair', backgroundColor: '#ffffff', backgroundImage: 'radial-gradient(circle, #dfe3ea 1px, transparent 1px)', backgroundSize: '24px 24px' }} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={endDrawing} onPointerCancel={endDrawing} onPointerLeave={event => { if ((drawingRef.current || interactionRef.current || fingerScrollRef.current) && event.buttons === 0) endDrawing(event) }} aria-label="Интерактивная учебная доска">
-        {strokes.map(stroke => <StrokePath key={stroke.id} stroke={stroke} />)}
+      <svg ref={svgRef} data-paper="" data-tool={tool} width="100%" style={{ display: 'block', height: 'min(72vh, 680px)', minHeight: 560, touchAction: 'none', cursor: tool === 'eraser' ? 'cell' : tool === 'select' ? 'default' : 'crosshair', backgroundColor: '#ffffff', backgroundImage: 'radial-gradient(circle, #dfe3ea 1px, transparent 1px)', backgroundSize: '24px 24px' }} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={endDrawing} onPointerCancel={endDrawing} onLostPointerCapture={endDrawing} aria-label="Интерактивная учебная доска">
+        {paper && <g key={paper.join(' ')} className="chalk" pointerEvents="none">
+          {paper.map((line,i)=><text key={i} x="310" y={185+44*i} fontSize={Math.min(32,860/line.length)} fontWeight={600} fill="#215a48" style={{animationDelay:i*0.55+'s'}}>{line}</text>)}
+        </g>}
+        {strokes.map(stroke => <StrokePath key={stroke.id} stroke={stroke.id===selectedId?{...stroke,color:"#4f6df5",width:stroke.width+2}:stroke} />)}
         {shapes.map(renderShape)}
         {snapGuides.x != null && <line x1={snapGuides.x} y1={0} x2={snapGuides.x} y2={650} stroke="#e2558f" strokeWidth={1.5} strokeDasharray="8 6" pointerEvents="none" />}
         {snapGuides.y != null && <line x1={0} y1={snapGuides.y} x2={1200} y2={snapGuides.y} stroke="#e2558f" strokeWidth={1.5} strokeDasharray="8 6" pointerEvents="none" />}
@@ -878,14 +851,14 @@ export function Whiteboard() {
           }} style={{ width: 27, height: 27, flex: '0 0 27px', padding: 0, borderRadius: 7, border: '2px solid #fff', outline: stickyFill === item ? '2px solid #4f6df5' : '1px solid #dfe2e8', background: item, cursor: 'pointer' }} />)}
           <div style={{ width: 1, height: 26, flex: '0 0 1px', background: '#e8eaf0', margin: '0 2px' }} />
         </>}
-        {palette.map(item => <button key={item} aria-label={`Цвет ${item}`} onClick={() => { setColor(item); if (selectedId != null) setShapeState(current => current.map(shape => shape.id === selectedId && shape.kind !== 'image' ? { ...shape, color: item } : shape)) }} style={{ width: 27, height: 27, padding: 0, borderRadius: '50%', border: color === item ? '3px solid #fff' : '2px solid #fff', outline: color === item ? '2px solid #4f6df5' : '1px solid #dfe2e8', background: item, cursor: 'pointer' }} />)}
-        <input aria-label="Свой цвет" type="color" value={color} onChange={e => { setColor(e.target.value); if (selectedId != null) setShapeState(current => current.map(shape => shape.id === selectedId && shape.kind !== 'image' ? { ...shape, color: e.target.value } : shape)) }} style={{ width: 30, height: 30, border: 0, background: 'transparent', padding: 0, cursor: 'pointer' }} />
+        {palette.map(item => <button key={item} aria-label={`Цвет ${item}`} onClick={() => { setColor(item); if (selectedId != null) snapshot(); if (selectedId != null) setShapeState(current => current.map(shape => shape.id === selectedId && shape.kind !== 'image' ? { ...shape, color: item } : shape)) }} style={{ width: 27, height: 27, padding: 0, borderRadius: '50%', border: color === item ? '3px solid #fff' : '2px solid #fff', outline: color === item ? '2px solid #4f6df5' : '1px solid #dfe2e8', background: item, cursor: 'pointer' }} />)}
+        <input aria-label="Свой цвет" type="color" value={color} onChange={e => { setColor(e.target.value); if (selectedId != null) snapshot(); if (selectedId != null) setShapeState(current => current.map(shape => shape.id === selectedId && shape.kind !== 'image' ? { ...shape, color: e.target.value } : shape)) }} style={{ width: 30, height: 30, border: 0, background: 'transparent', padding: 0, cursor: 'pointer' }} />
         <div style={{ width: 1, height: 26, background: '#e8eaf0', margin: '0 2px' }} />
-        <select aria-label="Толщина линии" value={width} onChange={e => { const next = Number(e.target.value); setWidth(next); if (selectedId != null) setShapeState(current => current.map(shape => shape.id === selectedId && shape.kind !== 'image' ? { ...shape, width: next } : shape)) }} style={{ border: 0, background: '#f4f6f8', borderRadius: 10, padding: '8px 10px', color: '#414754', fontWeight: 700, cursor: 'pointer' }}>
+        <select aria-label="Толщина линии" value={width} onChange={e => { const next = Number(e.target.value); setWidth(next); if (selectedId != null) snapshot(); if (selectedId != null) setShapeState(current => current.map(shape => shape.id === selectedId && shape.kind !== 'image' ? { ...shape, width: next } : shape)) }} style={{ border: 0, background: '#f4f6f8', borderRadius: 10, padding: '8px 10px', color: '#414754', fontWeight: 700, cursor: 'pointer' }}>
           {widths.map(item => <option value={item} key={item}>{item}px</option>)}
         </select>
       </div>
     </div>
-    <p style={{ margin: '10px 2px 0', color: '#8a909a', fontSize: 12 }}>Ластик теперь удаляет не только рукописные линии, но и объекты целиком: текст, стикеры, фигуры, стрелки и изображения. Нажми «Ластик» и проведи по тому, что нужно убрать.</p>
+    <p style={{ margin: '10px 2px 0', color: '#8a909a', fontSize: 12 }}>Стилус пишет, палец двигает лист, два пальца меняют масштаб. Двойной щелчок редактирует стикер. Для построения выбери прибор, затем «Стилус». Ластик удаляет объект целиком.</p>
   </div>
 }
